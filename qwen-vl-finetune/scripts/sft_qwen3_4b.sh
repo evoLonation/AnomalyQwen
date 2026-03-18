@@ -1,5 +1,5 @@
 #!/bin/bash
-
+NPROC_PER_NODE=1
 # Distributed training configuration
 MASTER_ADDR=${MASTER_ADDR:-"127.0.0.1"}
 MASTER_PORT=${MASTER_PORT:-$(shuf -i 20001-29999 -n 1)}

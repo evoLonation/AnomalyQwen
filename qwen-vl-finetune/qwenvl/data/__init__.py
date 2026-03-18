@@ -1,3 +1,4 @@
+import os
 import re
 
 # Define placeholders for dataset paths
@@ -26,12 +27,58 @@ VIDEOCHATGPT = {
     "data_path": "PATH_TO_VIDEOCHATGPT_DATA",
 }
 
+
+# Anomaly-OV dataset defaults.
+# You can override these by environment variables:
+# - ANOMALY_OV_ANN_ROOT: directory containing the 6 json annotation files
+# - ANOMALY_OV_DATA_ROOT: root directory containing image folders (e.g., bmad/, mvtec_anomaly_detection/, webad/)
+ANOMALY_OV_ANN_ROOT = os.environ.get(
+    "ANOMALY_OV_ANN_ROOT", "/root/zhaozy/AnomalyOV_data/jsons"
+)
+ANOMALY_OV_DATA_ROOT = os.environ.get("ANOMALY_OV_DATA_ROOT", "/root/zhaozy/AnomalyOV_data/images")
+
+ANOMALY_OV_SHAPENET = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/anomaly_shapenet_zero_shot2.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
+ANOMALY_OV_BMAD = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/bmad_zero_shot.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
+ANOMALY_OV_MVTEC = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/mvtec_zero_shot.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
+ANOMALY_OV_MVTEC3D = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/mvtec3d_zero_shot2.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
+ANOMALY_OV_REAL3D = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/real3d_zero_shot2.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
+ANOMALY_OV_WEBAD = {
+    "annotation_path": f"{ANOMALY_OV_ANN_ROOT}/webad_processed.json",
+    "data_path": ANOMALY_OV_DATA_ROOT,
+}
+
 data_dict = {
     "cambrian_737k": CAMBRIAN_737K,
     "cambrian_737k_pack": CAMBRIAN_737K_PACK,
     "mp_doc": MP_DOC,
     "clevr_mc": CLEVR_MC,
     "videochatgpt": VIDEOCHATGPT,
+    "anomalyov_shapenet": ANOMALY_OV_SHAPENET,
+    "anomalyov_bmad": ANOMALY_OV_BMAD,
+    "anomalyov_mvtec": ANOMALY_OV_MVTEC,
+    "anomalyov_mvtec3d": ANOMALY_OV_MVTEC3D,
+    "anomalyov_real3d": ANOMALY_OV_REAL3D,
+    "anomalyov_webad": ANOMALY_OV_WEBAD,
 }
 
 
