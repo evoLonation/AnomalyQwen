@@ -1,9 +1,16 @@
 from abc import abstractmethod
 from torch.utils.data import Dataset as TorchDataset
-from typing import Callable
+from typing import Callable, Generic, TypeVar, overload, cast
 
 
-class Dataset[T](TorchDataset[T]):
+T = TypeVar("T")
+T1 = TypeVar("T1")
+T2 = TypeVar("T2")
+B1 = TypeVar("B1")
+B2 = TypeVar("B2")
+
+
+class Dataset(TorchDataset, Generic[T]):
     @abstractmethod
     def __len__(self) -> int: ...
     @abstractmethod
@@ -14,14 +21,14 @@ class Dataset[T](TorchDataset[T]):
             yield self[i]
 
     @staticmethod
-    def bypt(dataset: TorchDataset[T]) -> "Dataset[T]":
+    def bypt(dataset: TorchDataset) -> "Dataset[T]":
         return DatasetByTorch(dataset)
 
 
-class DatasetByTorch[T](Dataset[T]):
+class DatasetByTorch(Dataset[T], Generic[T]):
     def __init__(
         self,
-        torch_dataset: TorchDataset[T],
+        torch_dataset: TorchDataset,
     ):
         self._torch_dataset = torch_dataset
         assert hasattr(self._torch_dataset, "__len__")
@@ -30,10 +37,10 @@ class DatasetByTorch[T](Dataset[T]):
         return len(self._torch_dataset)  # type: ignore
 
     def __getitem__(self, index: int) -> T:
-        return self._torch_dataset[index]
+        return cast(T, self._torch_dataset[index])
 
 
-class ListDataset[T](Dataset[T]):
+class ListDataset(Dataset[T], Generic[T]):
     def __init__(self, samples: list[T]):
         self._samples = samples
 
@@ -44,11 +51,27 @@ class ListDataset[T](Dataset[T]):
         return self._samples[index]
 
 
-def tuple_collate_fn[T1, T2, B1, B2](
+@overload
+def tuple_collate_fn(
     batch: list[tuple[T1, T2]],
-    t1_collate_fn: Callable[[list[T1]], B1] = lambda x: x,
-    t2_collate_fn: Callable[[list[T2]], B2] = lambda x: x,
-) -> tuple[B1, B2]:
+    t1_collate_fn: None = None,
+    t2_collate_fn: None = None,
+) -> tuple[list[T1], list[T2]]: ...
+
+
+@overload
+def tuple_collate_fn(
+    batch: list[tuple[T1, T2]],
+    t1_collate_fn: Callable[[list[T1]], B1],
+    t2_collate_fn: Callable[[list[T2]], B2],
+) -> tuple[B1, B2]: ...
+
+
+def tuple_collate_fn(
+    batch: list[tuple[T1, T2]],
+    t1_collate_fn: Callable[[list[T1]], B1] | None = None,
+    t2_collate_fn: Callable[[list[T2]], B2] | None = None,
+) -> tuple[B1 | list[T1], B2 | list[T2]]:
     items1 = [b[0] for b in batch]
     items2 = [b[1] for b in batch]
     if t1_collate_fn is not None:
@@ -58,7 +81,7 @@ def tuple_collate_fn[T1, T2, B1, B2](
     return (items1, items2)
 
 
-class ZipedDataset[T1, T2](Dataset[tuple[T1, T2]]):
+class ZipedDataset(Dataset[tuple[T1, T2]], Generic[T1, T2]):
     def __init__(self, dataset1: Dataset[T1], dataset2: Dataset[T2]):
         assert len(dataset1) == len(dataset2)
         self._dataset1 = dataset1
@@ -72,7 +95,7 @@ class ZipedDataset[T1, T2](Dataset[tuple[T1, T2]]):
         return (self._dataset1[index], self._dataset2[index])
 
 
-class DatasetWithIndex[T](Dataset[tuple[int, T]]):
+class DatasetWithIndex(Dataset[tuple[int, T]], Generic[T]):
     def __init__(self, base_dataset: Dataset[T]):
         self.base_dataset = base_dataset
 
@@ -84,7 +107,7 @@ class DatasetWithIndex[T](Dataset[tuple[int, T]]):
         return index, item
 
 
-class DatasetInline[T](Dataset[T]):
+class DatasetInline(Dataset[T], Generic[T]):
     def __init__(self, length: int, getitem_inline: Callable[[int], T]):
         self._length = length
         self._getitem_inline = getitem_inline
@@ -96,7 +119,7 @@ class DatasetInline[T](Dataset[T]):
         return self._getitem_inline(index)
 
 
-class DatasetOverrideGetItem[T1, T2](Dataset[T2]):
+class DatasetOverrideGetItem(Dataset[T2], Generic[T1, T2]):
     def __init__(
         self, base_dataset: Dataset[T1], getitem_override: Callable[[int], T2]
     ):

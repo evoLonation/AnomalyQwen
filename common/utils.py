@@ -167,8 +167,9 @@ def inject_func_parameters(source: Callable[..., Any]):
 
     return decorator
 
+Derived = TypeVar("Derived")
 
-class Mixinable[Derived]:
+class Mixinable(Generic[Derived]):
     _class_cache: dict[tuple[type, type], type] = {}
 
     @staticmethod

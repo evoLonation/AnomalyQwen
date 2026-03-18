@@ -1,6 +1,5 @@
 from pathlib import Path
 from abc import abstractmethod
-from typing import Self, override
 
 import h5py
 from h5py import Group, Dataset as H5Dataset
@@ -42,11 +41,9 @@ class DatasetByH5(Dataset[TensorSample]):
             images: H5Dataset = h5f[self._category]["images"]  # type: ignore
             self._length = len(images)
 
-    @override
     def __len__(self) -> int:
         return self._length
 
-    @override
     def __getitem__(self, idx: int) -> TensorSample:
         # 每次单独打开句柄是考虑到了线程安全性
         with h5py.File(self._h5_path, "r") as h5f:

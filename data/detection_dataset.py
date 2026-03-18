@@ -3,28 +3,34 @@ from dataclasses import dataclass, field, make_dataclass
 from pathlib import Path
 from typing import (
     Any,
+    Generic,
     Iterable,
     Protocol,
     Sequence,
     Sized,
+    TypeVar,
     final,
     overload,
     runtime_checkable,
 )
 from tqdm import tqdm
 import torch
-from torch.utils.data import Dataset as TorchDataset
+from torch.utils.data import Dataset as TorchDataset, DataLoader
 import pandas as pd
 from itertools import dropwhile
 from jaxtyping import Float, Bool, jaxtyped
 
-from common import repro
-from common.image_tool import aggregate_images
 from common.utils import Mixinable
 from data.base import Dataset, ListDataset
 from common.image import Image, generate_empty_mask, generate_image, generate_mask
 
 from .utils import ImageResize, ImageSize, Transform, normalize_image
+
+
+T = TypeVar("T")
+DerivedT = TypeVar("DerivedT")
+MixinT = TypeVar("MixinT")
+BatchT = TypeVar("BatchT", covariant=True)
 
 
 @dataclass
@@ -42,7 +48,7 @@ class TensorSample:
     mask: Bool[torch.Tensor, "H W"]
     label: bool
 
-    _mixin_objects: list["MixinSampleHelper"] = field(default_factory=list)
+    _mixin_objects: list["MixinSampleHelper[Any]"] = field(default_factory=list)
 
     def __getattr__(self, name: str):
         for mixin in self._mixin_objects:
@@ -52,17 +58,17 @@ class TensorSample:
             f"'{self.__class__.__name__}' object has no attribute '{name}'"
         )
 
-    def mixin(self, mixin_obj: "MixinSampleHelper") -> "TensorSample":
+    def mixin(self, mixin_obj: "MixinSampleHelper[Any]") -> "TensorSample":
         self._mixin_objects.append(mixin_obj)
         return self
 
-    def is_mixin(self, mixin_cls: type["MixinSampleHelper"]) -> bool:
+    def is_mixin(self, mixin_cls: type["MixinSampleHelper[Any]"]) -> bool:
         for mixin in self._mixin_objects:
             if isinstance(mixin, mixin_cls):
                 return True
         return False
 
-    def to[T](self, mixin_cls: type[T]) -> T:
+    def to(self, mixin_cls: type[MixinT]) -> MixinT:
         for mixin in self._mixin_objects:
             if isinstance(mixin, mixin_cls):
                 return mixin
@@ -92,8 +98,6 @@ class TensorSample:
             labels=labels,
         )
 
-    @runtime_checkable
-    class Dataloader[T](Iterable[T], Sized, Protocol): ...
 
     @staticmethod
     def get_dataloader(
@@ -103,8 +107,8 @@ class TensorSample:
         num_workers: int = 0,
         sampler: torch.utils.data.Sampler | None = None,
         batch_sampler: torch.utils.data.Sampler | None = None,
-    ) -> Dataloader["TensorSampleBatch"]:
-        dataloader = repro.get_reproducible_dataloader(
+    ) -> "DataLoader[TensorSampleBatch]":
+        dataloader = DataLoader(
             dataset,
             batch_size=batch_size,
             shuffle=shuffle,
@@ -116,11 +120,13 @@ class TensorSample:
         return dataloader
 
 
-class MixinSampleHelper[Derived]:
+class MixinSampleHelper(Generic[DerivedT]):
     @classmethod
     @abstractmethod
     def mixin_collate_fn(
-        cls, mixin_batch: Sequence[Derived], origin_batch: Sequence["TensorSample"]
+        cls,
+        mixin_batch: Sequence[DerivedT],
+        origin_batch: Sequence["TensorSample"],
     ) -> Any: ...
 
 
@@ -133,7 +139,7 @@ class TensorSampleBatch(Mixinable["TensorSampleBatch"]):
 
     _mixin_objects: list[Any] = field(default_factory=list)
 
-    def get_mixin_batch[T](self, mixin_cls: type[T]) -> T:
+    def get_mixin_batch(self, mixin_cls: type[MixinT]) -> MixinT:
         for mixin in self._mixin_objects:
             if isinstance(mixin, mixin_cls):
                 return mixin
@@ -152,9 +158,9 @@ class LazyMetaDataset(Dataset[MetaSample]):
     def __init__(self, data_dir: Path, csv_path: Path):
         self.data_dir = data_dir
         self.csv_path = csv_path
-        self.base_dataset = None
+        self.base_dataset: Dataset[MetaSample] | None = None
 
-    def _load(self):
+    def _load(self) -> Dataset[MetaSample]:
         if self.base_dataset is not None:
             return self.base_dataset
         meta_info = MetaInfo.from_csv(self.data_dir, self.csv_path)
@@ -387,65 +393,6 @@ class DetectionDataset:
 
     sample_view_dir = Path("results_analysis/sample_view")
     sample_mask_view_dir = Path("results_analysis/sample_mask_view")
-
-    def generate_samples_view(
-        self,
-        category: str,
-        resize: ImageResize | None = 256,
-        center_crop: ImageSize | None = None,
-        batch_size: int = 16,
-    ):
-        tensor_data = self.get_tensor(
-            category,
-            Transform.create(resize=resize, center_crop=center_crop),
-        )
-        dataloader = TensorSample.get_dataloader(
-            tensor_data,
-            batch_size=batch_size,
-            num_workers=4,
-            shuffle=False,
-        )
-        start = 0
-        for i, batch in enumerate(tqdm(dataloader)):
-            images = [Image.from_tensor(x) for x in batch.images]
-            view = aggregate_images(images, cols=4)
-            view.save(
-                self.sample_view_dir
-                / self.get_name()
-                / category
-                / f"{i}_{start:03}_{start + len(batch.images):03}.png"
-            )
-            start += len(batch.images)
-
-    def generate_masks_view(
-        self,
-        category: str,
-        resize: ImageResize | None = 256,
-        center_crop: ImageSize | None = None,
-        batch_size: int = 16,
-    ):
-        tensor_data = self.get_tensor(
-            category,
-            Transform.create(resize=resize, center_crop=center_crop),
-        )
-        dataloader = TensorSample.get_dataloader(
-            tensor_data,
-            batch_size=batch_size,
-            num_workers=4,
-            shuffle=False,
-        )
-        start = 0
-        for i, batch in enumerate(tqdm(dataloader)):
-            masks = [Image(x).colorize() for x in batch.masks]
-            masks = [Image.blend([x, Image(y)]) for x, y in zip(masks, batch.images)]
-            view = aggregate_images(masks, cols=4)
-            view.save(
-                self.sample_mask_view_dir
-                / self.get_name()
-                / category
-                / f"mask_{i}_{start:03}_{start + len(batch.images):03}.png"
-            )
-            start += len(batch.images)
 
 
 class DatasetByMeta(Dataset[TensorSample]):

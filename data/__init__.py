@@ -13,11 +13,9 @@ from .cached_impl import (
     BTech,
     _3CAD,
 )
-from .reinad import ReinAD
 
 
 if __name__ == "__main__":
-    from .summary import generate_summary_view
 
     for dataset in list[CachedDataset](
         [

@@ -1,7 +1,7 @@
 from jaxtyping import UInt8, jaxtyped
 import torch
 from torch import Tensor
-from typing import Any, Protocol, Sequence, cast, override, runtime_checkable
+from typing import Any, Protocol, Sequence, cast, runtime_checkable
 from dataclasses import dataclass
 from torchvision.transforms import Compose, CenterCrop
 
@@ -20,7 +20,6 @@ from data.utils import Transform
 class OriginSample(MixinSampleHelper["OriginSample"]):
     origin_image: UInt8[Tensor, "3 H W"]
 
-    @override
     @jaxtyped(typechecker=None)
     @classmethod
     def mixin_collate_fn(
@@ -46,7 +45,6 @@ class OriginDataset(DetectionDataset):
         except AttributeError:
             return self._base_dataset.__getattribute__(name)
 
-    @override
     def get_tensor(  # type: ignore
         self, category: str, transform: Transform
     ) -> Dataset[TensorSample]:
@@ -61,7 +59,6 @@ class OriginDataset(DetectionDataset):
                 resize=resize,
                 center_crop=center_crop,
                 image_normalize=None,
-                affine=transform.affine,
             ),
         )
 

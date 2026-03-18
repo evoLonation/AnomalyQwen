@@ -13,3 +13,5 @@ peft==0.17.1
 bert-score
 beartype
 jaxtyping
+opencv-python
+h5py

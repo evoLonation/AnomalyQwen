@@ -1,10 +1,8 @@
 from pathlib import Path
 import json
 
-from common import repro
 from data.base import Dataset, DatasetOverrideGetItem
 from data.utils import Transform
-from common.env import CURRENT_ENV, Env
 
 from .cached_dataset import CachedDataset
 from .detection_dataset import MetaSample
@@ -76,10 +74,7 @@ class MVTecLike(CachedDataset):
 
         return category_datas
 
-if CURRENT_ENV == Env.HANGZHOU:
-    ROOT_DIR = Path("~/zhaozy").expanduser()
-else:
-    ROOT_DIR = Path("~/hdd").expanduser()
+ROOT_DIR = Path("~/zhaozy").expanduser()
 
 class MVTecAD(MVTecLike):
     def __init__(
@@ -329,12 +324,3 @@ class _3CAD(MVTecLike):
         path: Path = ROOT_DIR / "3CAD", 
     ):
         super().__init__("3CAD", path)
-
-if __name__ == "__main__":
-    repro.init(42)
-    mvtec = MVTecAD()
-    for category in mvtec.get_categories():
-        mvtec.generate_samples_view(category)
-    visa = VisA()
-    for category in visa.get_categories():
-        visa.generate_samples_view(category)
