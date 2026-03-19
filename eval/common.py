@@ -236,12 +236,16 @@ def parse_json_bboxes(text: str) -> list[list[float]] | None:
         if not isinstance(box, list) or len(box) != 4:
             continue
         try:
-            x1 = float(box[0])
-            y1 = float(box[1])
-            x2 = float(box[2])
-            y2 = float(box[3])
+            x1 = float(box[0]) / 1000.0
+            y1 = float(box[1]) / 1000.0
+            x2 = float(box[2]) / 1000.0
+            y2 = float(box[3]) / 1000.0
         except Exception:
             continue
+        x1 = max(0.0, min(1.0, x1))
+        y1 = max(0.0, min(1.0, y1))
+        x2 = max(0.0, min(1.0, x2))
+        y2 = max(0.0, min(1.0, y2))
         if x2 <= x1 or y2 <= y1:
             continue
         parsed.append([x1, y1, x2, y2])

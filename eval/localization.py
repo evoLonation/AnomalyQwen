@@ -8,6 +8,9 @@ from typing import Any
 import typer
 from tqdm import tqdm
 
+from common.image import Image
+from common.image_size import ImageSize
+from common.image_tool import aggregate_images, draw_bbox
 from data.bbox_dataset import BBoxDataset
 
 from eval.common import (
@@ -164,6 +167,37 @@ class MetricsCalculator:
 
         return
 
+    def get_samples(self) -> list[dict[str, Any]]:
+        return self._samples
+
+
+def visualize_bbox(
+    samples: list[dict[str, Any]],
+    result_dir: Path,
+    batch_size: int = 16,
+    resize: int = 256,
+):
+    output_dir = result_dir / "localization_bbox_views"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    batch_images: list[Image] = []
+    batch_id = 0
+    for sample in samples:
+        image = Image.from_path(Path(sample["image_path"])).to_rgb()
+        pred_bboxes = sample["pred_bboxes"]
+        for bbox in pred_bboxes:
+            image = draw_bbox(image, bbox)
+        image = image.resize(ImageSize.square(resize))
+        batch_images.append(image)
+
+        if len(batch_images) == batch_size:
+            aggregate_images(batch_images, cols=4).save(output_dir / f"{batch_id}.png")
+            batch_id += 1
+            batch_images = []
+
+    if len(batch_images) > 0:
+        aggregate_images(batch_images, cols=4).save(output_dir / f"{batch_id}.png")
+
 
 app = typer.Typer(help="Localization evaluator.", pretty_exceptions_enable=False)
 
@@ -179,6 +213,7 @@ def main(
     limit: int = 0,  # 0 means all samples
     iou_threshold: float = 0.5,
     bf16: bool = False,
+    visualize: bool = False,
 ):
     result_dir = ensure_result_dir(name)
     cache = JsonlAppendCache(result_dir / "cache.jsonl")
@@ -250,6 +285,9 @@ def main(
             break
 
     metrics.save(result_dir, dataset, seed)
+
+    if visualize:
+        visualize_bbox(metrics.get_samples(), result_dir, batch_size=16)
 
 
 if __name__ == "__main__":
