@@ -114,4 +114,4 @@ class ImageSize:
 """
 if int, means shortest side
 """
-type ImageResize = ImageSize | int
+ImageResize = ImageSize | int
