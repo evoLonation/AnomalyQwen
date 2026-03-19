@@ -3,8 +3,7 @@ from dataclasses import dataclass
 import json
 import random
 from pathlib import Path
-import sys
-from typing import Any, Optional
+from typing import Any
 
 import typer
 from tqdm import tqdm
@@ -15,9 +14,7 @@ from eval.common import (
     generate_one,
     get_dataset_by_name,
     load_model_and_processor,
-    load_prompts,
     parse_categories,
-    write_csv,
     yes_no_from_text,
 )
 
@@ -34,34 +31,81 @@ class BinaryCounts:
     tn: int = 0
     fp: int = 0
     fn: int = 0
-    parsed: int = 0
     total: int = 0
 
 
-def metric_from_counts(counts: BinaryCounts) -> dict[str, float | int | None]:
-    tp, tn, fp, fn = counts.tp, counts.tn, counts.fp, counts.fn
-    total = counts.total
-    precision = tp / (tp + fp) if (tp + fp) else None
-    recall = tp / (tp + fn) if (tp + fn) else None
-    f1 = (
-        2 * precision * recall / (precision + recall)
-        if precision is not None and recall is not None and (precision + recall) > 0
-        else None
-    )
-    acc = (tp + tn) / total if total else None
-    parsed_rate = counts.parsed / total if total else None
-    return {
-        "samples": total,
-        "parsed_rate": parsed_rate,
-        "accuracy": acc,
-        "precision": precision,
-        "recall": recall,
-        "f1": f1,
-        "tp": tp,
-        "tn": tn,
-        "fp": fp,
-        "fn": fn,
-    }
+class MetricsCalculator:
+    def __init__(self):
+        self._counts = BinaryCounts()
+        self._sample_outputs: list[dict[str, Any]] = []
+
+    def update(self, label: bool, pred: bool):
+        cnt = self._counts
+        cnt.total += 1
+        if pred and label:
+            cnt.tp += 1
+            confusion = "tp"
+        elif pred and (not label):
+            cnt.fp += 1
+            confusion = "fp"
+        elif (not pred) and label:
+            cnt.fn += 1
+            confusion = "fn"
+        else:
+            cnt.tn += 1
+            confusion = "tn"
+
+        self._sample_outputs.append(
+            {
+                "label": label,
+                "pred": pred,
+                "correct": pred == label,
+                "confusion": confusion,
+            }
+        )
+
+    @staticmethod
+    def _metric_from_counts(counts: BinaryCounts) -> dict[str, float | int | None]:
+        tp, tn, fp, fn = counts.tp, counts.tn, counts.fp, counts.fn
+        total = counts.total
+        precision = tp / (tp + fp) if (tp + fp) else None
+        recall = tp / (tp + fn) if (tp + fn) else None
+        f1 = (
+            2 * precision * recall / (precision + recall)
+            if precision is not None and recall is not None and (precision + recall) > 0
+            else None
+        )
+        acc = (tp + tn) / total if total else None
+        return {
+            "samples": total,
+            "accuracy": acc,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "tp": tp,
+            "tn": tn,
+            "fp": fp,
+            "fn": fn,
+        }
+
+    def save(self, result_dir: Path, dataset: str, seed: int) -> None:
+        avg = self._metric_from_counts(self._counts)
+        with open(
+            result_dir / "detection_predictions.json", "w", encoding="utf-8"
+        ) as f:
+            json.dump(self._sample_outputs, f, ensure_ascii=False, indent=2)
+
+        summary = {
+            "task": "detection",
+            "dataset": dataset,
+            "seed": seed,
+            "n_samples": self._counts.total,
+            "avg": avg,
+        }
+        with open(result_dir / "summary.json", "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+
+        return
 
 
 app = typer.Typer(help="Detection evaluator.", pretty_exceptions_enable=False)
@@ -69,24 +113,19 @@ app = typer.Typer(help="Detection evaluator.", pretty_exceptions_enable=False)
 
 @app.command()
 def main(
-    model_path: Path = typer.Option(..., exists=True, file_okay=False),
-    dataset: str = typer.Option(
-        ..., help="mvtecad|visa|realiad|realiad_angle|mvtec_loco|mpdd|btad|3cad"
-    ),
-    name: str = typer.Option("detection_eval"),
-    categories: str = typer.Option(
-        "", help="comma-separated categories, empty means all"
-    ),
-    seed: int = typer.Option(42),
-    prompt_file: Path | None = typer.Option(None, exists=True),
-    max_new_tokens: int = typer.Option(64),
-    limit: int = typer.Option(0, help="0 means all samples"),
-    bf16: bool = typer.Option(False),
+    name: str = "detection",
+    model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
+    dataset: str = "visa",  # mvtecad|visa|realiad|realiad_angle|mvtec_loco|mpdd|btad|3cad
+    categories: str = "",
+    seed: int = 42,
+    max_new_tokens: int = 64,
+    limit: int = 0,  # 0 means all samples
+    bf16: bool = False,
 ):
     result_dir = ensure_result_dir(name)
-    cache = JsonlAppendCache(result_dir / "cache.json")
+    cache = JsonlAppendCache(result_dir / "cache.jsonl")
 
-    prompts = load_prompts(prompt_file, DEFAULT_DETECTION_PROMPTS)
+    prompts = DEFAULT_DETECTION_PROMPTS
     rng = random.Random(seed)
 
     base_dataset = get_dataset_by_name(dataset)
@@ -96,11 +135,7 @@ def main(
 
     model, processor, device = load_model_and_processor(model_path, bf16)
 
-    per_category_counts: dict[str, BinaryCounts] = {
-        c: BinaryCounts() for c in base_dataset.get_categories()
-    }
-
-    sample_outputs: list[dict[str, Any]] = []
+    metrics = MetricsCalculator()
     global_seen = 0
 
     for category in base_dataset.get_categories():
@@ -113,103 +148,34 @@ def main(
             prompt = prompts[rng.randrange(len(prompts))]
             image_path = Path(sample.image_path)
 
-            resp = cache.get_or_run(
-                eval_name=name,
-                task="detection",
-                sample_index=global_seen,
-                category=category,
-                question=prompt,
-                infer_fn=lambda ip=image_path, qq=prompt: generate_one(
-                    model, processor, ip, qq, max_new_tokens, device
-                ),
+            cache_record = cache.get_or_run_record(
+                infer_fn=lambda ip=image_path, qq=prompt: {
+                    "conversation": [
+                        {
+                            "input": qq,
+                            "output": generate_one(
+                                model, processor, ip, qq, max_new_tokens, device
+                            ),
+                        }
+                    ]
+                },
             )
+            conversation = cache_record["conversation"]
+            first_turn = conversation[0]
+            resp = str(first_turn["output"])
 
             pred = yes_no_from_text(resp)
-            gt = bool(sample.label)
-            cnt = per_category_counts[category]
-            cnt.total += 1
-            if pred is not None:
-                cnt.parsed += 1
-                if pred and gt:
-                    cnt.tp += 1
-                elif pred and not gt:
-                    cnt.fp += 1
-                elif (not pred) and gt:
-                    cnt.fn += 1
-                else:
-                    cnt.tn += 1
+            if pred is None:
+                raise ValueError("Model output cannot be parsed into yes/no")
 
-            sample_outputs.append(
-                {
-                    "global_index": global_seen,
-                    "category": category,
-                    "image_path": sample.image_path,
-                    "question": prompt,
-                    "answer": resp,
-                    "pred": pred,
-                    "gt": gt,
-                }
-            )
+            gt = bool(sample.label)
+            metrics.update(gt, pred)
             global_seen += 1
 
         if limit > 0 and global_seen >= limit:
             break
 
-    rows: list[dict[str, Any]] = []
-    total_counts = BinaryCounts()
-    for category in base_dataset.get_categories():
-        cnt = per_category_counts[category]
-        m = metric_from_counts(cnt)
-        row: dict[str, Any] = {"category": category}
-        row.update(m)
-        rows.append(row)
-
-        total_counts.tp += cnt.tp
-        total_counts.tn += cnt.tn
-        total_counts.fp += cnt.fp
-        total_counts.fn += cnt.fn
-        total_counts.parsed += cnt.parsed
-        total_counts.total += cnt.total
-
-    avg = metric_from_counts(total_counts)
-    avg_row: dict[str, Any] = {"category": "__avg__"}
-    avg_row.update(avg)
-    rows.append(avg_row)
-
-    fieldnames = [
-        "category",
-        "samples",
-        "parsed_rate",
-        "accuracy",
-        "precision",
-        "recall",
-        "f1",
-        "tp",
-        "tn",
-        "fp",
-        "fn",
-    ]
-    write_csv(result_dir / "detection_metrics.csv", rows, fieldnames)
-
-    with open(result_dir / "detection_predictions.json", "w", encoding="utf-8") as f:
-        json.dump(sample_outputs, f, ensure_ascii=False, indent=2)
-
-    with open(result_dir / "summary.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "task": "detection",
-                "dataset": dataset,
-                "seed": seed,
-                "n_samples": global_seen,
-                "avg": avg,
-            },
-            f,
-            ensure_ascii=False,
-            indent=2,
-        )
-
-    print(json.dumps(avg_row, ensure_ascii=False, indent=2))
-    print(f"Saved to: {result_dir}")
+    metrics.save(result_dir, dataset, seed)
 
 
 if __name__ == "__main__":

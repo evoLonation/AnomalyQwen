@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional, cast
+from typing import Any, Callable, cast
 
 import torch
 from PIL import Image
@@ -38,35 +38,23 @@ class JsonlAppendCache:
                         continue
                     self.entries.append(json.loads(line))
 
-    def get_or_run(
+    def get_or_run_record(
         self,
         *,
-        eval_name: str,
-        task: str,
-        sample_index: int,
-        category: str,
-        question: str,
-        infer_fn: Callable[[], str],
-    ) -> str:
+        infer_fn: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
         if self.cursor < len(self.entries):
             entry = self.entries[self.cursor]
             self.cursor += 1
-            return str(entry["answer"])
+            return entry
 
-        answer = infer_fn()
-        record = {
-            "eval_name": eval_name,
-            "task": task,
-            "sample_index": sample_index,
-            "category": category,
-            "question": question,
-            "answer": answer,
-        }
+        record = infer_fn()
+
         with open(self.cache_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         self.entries.append(record)
         self.cursor += 1
-        return answer
+        return record
 
 
 def normalize_text(s: str) -> str:
@@ -76,7 +64,7 @@ def normalize_text(s: str) -> str:
     return s
 
 
-def yes_no_from_text(text: str) -> Optional[bool]:
+def yes_no_from_text(text: str) -> bool | None:
     s = normalize_text(text)
     yes_hits = ["yes", "there is", "an anomaly", "defect", "abnormal"]
     no_hits = ["no", "no anomaly", "normal", "no defect"]
@@ -95,7 +83,7 @@ def yes_no_from_text(text: str) -> Optional[bool]:
     return None
 
 
-def load_model_and_processor(model_path: Path, bf16: bool):
+def load_model_and_processor(model_path: str, bf16: bool):
     dtype = torch.bfloat16 if bf16 else torch.float16
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -150,13 +138,69 @@ def generate_one(
     ].strip()
 
 
+def generate_multi_turn(
+    model,
+    processor,
+    image_path: Path,
+    questions: list[str],
+    max_new_tokens: int,
+    device: str,
+) -> list[dict[str, str]]:
+    image = Image.open(image_path).convert("RGB")
+    messages: list[dict[str, Any]] = []
+    conversation: list[dict[str, str]] = []
+
+    for turn_i, question in enumerate(questions):
+        if turn_i == 0:
+            user_content: list[dict[str, Any]] = [
+                {"type": "image", "image": str(image_path)},
+                {"type": "text", "text": question},
+            ]
+        else:
+            user_content = [{"type": "text", "text": question}]
+
+        user_msg = {"role": "user", "content": user_content}
+        messages.append(user_msg)
+
+        text = processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = processor(text=[text], images=[image], return_tensors="pt")
+        inputs = {
+            k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()
+        }
+
+        with torch.no_grad():
+            out = model.generate(
+                **inputs,
+                do_sample=False,
+                temperature=0.0,
+                max_new_tokens=max_new_tokens,
+            )
+
+        input_len = inputs["input_ids"].shape[1]
+        new_tokens = out[:, input_len:]
+        answer = processor.tokenizer.batch_decode(
+            new_tokens, skip_special_tokens=True
+        )[0].strip()
+
+        assistant_msg = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": answer}],
+        }
+        messages.append(assistant_msg)
+        conversation.append({"input": question, "output": answer})
+
+    return conversation
+
+
 def ensure_result_dir(name: str) -> Path:
     result_dir = Path("result") / name
     result_dir.mkdir(parents=True, exist_ok=True)
     return result_dir
 
 
-def parse_json_bboxes(text: str) -> Optional[list[list[float]]]:
+def parse_json_bboxes(text: str) -> list[list[float]] | None:
     payload: Any = None
     candidate = text.strip()
 
@@ -269,7 +313,7 @@ def write_csv(path: Path, rows: list[dict[str, Any]], fieldnames: list[str]) -> 
             writer.writerow(row)
 
 
-def load_prompts(prompt_file: Optional[Path], default_prompts: list[str]) -> list[str]:
+def load_prompts(prompt_file: Path | None, default_prompts: list[str]) -> list[str]:
     if prompt_file is None:
         return default_prompts
 
@@ -304,7 +348,7 @@ def get_dataset_by_name(dataset_name: str) -> DetectionDataset:
     return registry[key]()
 
 
-def parse_categories(categories: str) -> Optional[list[str]]:
+def parse_categories(categories: str) -> list[str] | None:
     cats = [x.strip() for x in categories.split(",") if x.strip()]
     if not cats:
         return None

@@ -48,7 +48,7 @@ class TensorSample:
     mask: Bool[torch.Tensor, "H W"]
     label: bool
 
-    _mixin_objects: list["MixinSampleHelper[Any]"] = field(default_factory=list)
+    _mixin_objects: list["MixinSampleHelper"] = field(default_factory=list)
 
     def __getattr__(self, name: str):
         for mixin in self._mixin_objects:
@@ -58,11 +58,11 @@ class TensorSample:
             f"'{self.__class__.__name__}' object has no attribute '{name}'"
         )
 
-    def mixin(self, mixin_obj: "MixinSampleHelper[Any]") -> "TensorSample":
+    def mixin(self, mixin_obj: "MixinSampleHelper") -> "TensorSample":
         self._mixin_objects.append(mixin_obj)
         return self
 
-    def is_mixin(self, mixin_cls: type["MixinSampleHelper[Any]"]) -> bool:
+    def is_mixin(self, mixin_cls: type["MixinSampleHelper"]) -> bool:
         for mixin in self._mixin_objects:
             if isinstance(mixin, mixin_cls):
                 return True

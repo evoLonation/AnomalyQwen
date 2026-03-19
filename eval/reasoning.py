@@ -1,57 +1,125 @@
 #!/usr/bin/env python3
+from dataclasses import dataclass
 import json
 from pathlib import Path
-import sys
-from typing import Any, Optional
-import bert_score
+from typing import Any
 
+import bert_score
 import typer
 from tqdm import tqdm
 
 from eval.common import (
     JsonlAppendCache,
     ensure_result_dir,
-    generate_one,
+    generate_multi_turn,
     load_model_and_processor,
 )
 
-def compute_bertscore_f1(
-    preds: list[str],
-    refs: list[str],
-    device: str,
-    model_type: Optional[str],
-    batch_size: int,
-) -> list[float]:
 
-    kwargs: dict[str, Any] = {
-        "lang": "en",
-        "batch_size": batch_size,
-        "verbose": False,
-        "device": "cuda" if device == "cuda" else "cpu",
-    }
-    if model_type:
-        kwargs["model_type"] = model_type
+@dataclass
+class ReasoningCounts:
+    samples: int = 0
+    turns: int = 0
 
-    _, _, f1 = bert_score.score(preds, refs, **kwargs)
-    return [float(x) for x in f1]
+
+class MetricsCalculator:
+    def __init__(self):
+        self._counts = ReasoningCounts()
+        self._samples: list[dict[str, Any]] = []
+        self._bertscore_preds: list[str] = []
+        self._bertscore_refs: list[str] = []
+        self._bertscore_locs: list[tuple[int, int]] = []
+
+    def update(
+        self,
+        sample_index: int,
+        rel_image: str,
+        questions: list[Any],
+        refs: list[Any],
+        pred_answers: list[str],
+    ):
+        self._counts.samples += 1
+        self._counts.turns += min(len(pred_answers), len(refs))
+
+        matched_turns = min(len(pred_answers), len(refs))
+        for i in range(matched_turns):
+            self._bertscore_preds.append(pred_answers[i])
+            self._bertscore_refs.append(str(refs[i]))
+            self._bertscore_locs.append((sample_index, i))
+
+        self._samples.append(
+            {
+                "index": sample_index,
+                "image": rel_image,
+                "turns": len(questions),
+                "matched_turns": matched_turns,
+                "bertscore_f1": [None] * matched_turns,
+            }
+        )
+
+    def save(
+        self,
+        result_dir: Path,
+        bertscore_model_type: str,
+        bertscore_batch_size: int,
+        device: str,
+    ) -> None:
+        summary: dict[str, Any] = {
+            "task": "reasoning",
+            "n_samples": self._counts.samples,
+            "n_turns": self._counts.turns,
+        }
+
+        if self._bertscore_preds:
+            kwargs: dict[str, Any] = {
+                "lang": "en",
+                "batch_size": bertscore_batch_size,
+                "verbose": False,
+                "device": "cuda" if device == "cuda" else "cpu",
+            }
+            if bertscore_model_type:
+                kwargs["model_type"] = bertscore_model_type
+
+            _, _, f1 = bert_score.score(
+                self._bertscore_preds,
+                self._bertscore_refs,
+                **kwargs,
+            )
+            bertscore_f1 = [float(x) for x in f1]
+            for (sample_i, turn_i), value in zip(self._bertscore_locs, bertscore_f1):
+                self._samples[sample_i]["bertscore_f1"][turn_i] = value
+            summary["reasoning_avg_bertscore_f1"] = sum(bertscore_f1) / len(
+                bertscore_f1
+            )
+
+        with open(result_dir / "reasoning_results.json", "w", encoding="utf-8") as f:
+            json.dump(
+                {"summary": summary, "samples": self._samples},
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
+
+        return
+
 
 app = typer.Typer(help="Reasoning evaluator.", pretty_exceptions_enable=False)
 
 
 @app.command()
 def main(
-    model_path: Path = typer.Option(..., exists=True, file_okay=False),
-    bench_json: Path = typer.Option(..., exists=True),
-    image_root: Path = typer.Option(..., exists=True, file_okay=False),
-    name: str = typer.Option("visa_dr_reasoning"),
-    max_new_tokens: int = typer.Option(128),
-    limit: int = typer.Option(0, help="0 means all samples"),
-    bf16: bool = typer.Option(False),
-    bertscore_model_type: str = typer.Option(""),
-    bertscore_batch_size: int = typer.Option(64),
+    name: str = "reasoning",
+    model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
+    bench_json: str = "/root/zhaozy/AnomalyOV_data/jsons/visa_dr.json",
+    image_root: str = "/root/zhaozy/AnomalyOV_data/images",
+    max_new_tokens: int = 128,
+    limit: int = 0,  # 0 means all samples
+    bf16: bool = False,
+    bertscore_model_type: str = "",
+    bertscore_batch_size: int = 64,
 ):
     result_dir = ensure_result_dir(name)
-    cache = JsonlAppendCache(result_dir / "cache.json")
+    cache = JsonlAppendCache(result_dir / "cache.jsonl")
 
     model, processor, device = load_model_and_processor(model_path, bf16)
 
@@ -61,81 +129,34 @@ def main(
     if limit > 0:
         data = data[:limit]
 
-    outputs: list[dict[str, Any]] = []
-    bertscore_preds: list[str] = []
-    bertscore_refs: list[str] = []
-    bertscore_locs: list[tuple[int, int]] = []
+    image_root_path = Path(image_root)
+    metrics = MetricsCalculator()
 
-    for sample_idx, sample in enumerate(tqdm(data, desc="Reasoning eval")):
+    for sample_idx, sample in enumerate(tqdm(data, desc="Reasoning")):
         rel_image = str(sample["image"])
-        image_path = image_root / rel_image
+        image_path = image_root_path / rel_image
         questions = sample.get("questions", [])
         refs = sample.get("answers", [])
+        questions_str = [str(q) for q in questions]
 
-        pred_answers: list[str] = []
-        for i, q in enumerate(questions):
-            question = str(q)
-            resp = cache.get_or_run(
-                eval_name=name,
-                task="reasoning",
-                sample_index=sample_idx,
-                category="visa_dr",
-                question=question,
-                infer_fn=lambda ip=image_path, qq=question: generate_one(
-                    model, processor, ip, qq, max_new_tokens, device
-                ),
-            )
-            pred_answers.append(resp)
-            if i < len(refs):
-                bertscore_preds.append(resp)
-                bertscore_refs.append(str(refs[i]))
-                bertscore_locs.append((sample_idx, i))
-
-        outputs.append(
-            {
-                "index": sample.get("index", sample_idx),
-                "image": rel_image,
-                "questions": questions,
-                "ref_answers": refs,
-                "pred_answers": pred_answers,
-                "bertscore_f1": [None] * len(questions),
+        cache_record = cache.get_or_run_record(
+            infer_fn=lambda ip=image_path, qs=questions_str: {
+                "conversation": generate_multi_turn(
+                    model, processor, ip, qs, max_new_tokens, device
+                )
             }
         )
 
-    summary: dict[str, Any] = {
-        "task": "reasoning",
-        "n_samples": len(outputs),
-        "n_turns": len(bertscore_preds),
-    }
+        conversation = cache_record["conversation"]
+        pred_answers = [str(turn["output"]) for turn in conversation]
+        metrics.update(sample_idx, rel_image, questions, refs, pred_answers)
 
-    if bertscore_preds:
-        try:
-            bertscore_f1 = compute_bertscore_f1(
-                preds=bertscore_preds,
-                refs=bertscore_refs,
-                device=device,
-                model_type=bertscore_model_type or None,
-                batch_size=bertscore_batch_size,
-            )
-            for (sample_i, turn_i), value in zip(bertscore_locs, bertscore_f1):
-                outputs[sample_i]["bertscore_f1"][turn_i] = value
-            summary["reasoning_avg_bertscore_f1"] = sum(bertscore_f1) / len(
-                bertscore_f1
-            )
-        except ImportError:
-            summary["reasoning_avg_bertscore_f1"] = None
-            summary["bertscore_note"] = "bert-score is not installed"
-        except Exception as e:
-            summary["reasoning_avg_bertscore_f1"] = None
-            summary["bertscore_note"] = f"bertscore failed: {e}"
-
-    with open(result_dir / "reasoning_results.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {"summary": summary, "samples": outputs}, f, ensure_ascii=False, indent=2
-        )
-
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    print(f"Saved to: {result_dir}")
+    metrics.save(
+        result_dir,
+        bertscore_model_type,
+        bertscore_batch_size,
+        device,
+    )
 
 
 if __name__ == "__main__":
