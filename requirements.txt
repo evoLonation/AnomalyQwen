@@ -16,3 +16,6 @@ jaxtyping
 opencv-python
 h5py
 typer
+datasets
+trl
+wandb

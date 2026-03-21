@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 from dataclasses import dataclass
 import json
 import random
@@ -11,6 +10,11 @@ from tqdm import tqdm
 from common.image import Image
 from common.image_size import ImageSize
 from common.image_tool import aggregate_images, draw_bbox
+from common.localization import (
+    match_boxes_at_threshold,
+    parse_json_bboxes,
+    DEFAULT_LOCALIZATION_PROMPTS,
+)
 from data.bbox_dataset import BBoxDataset
 
 from eval.common import (
@@ -19,17 +23,8 @@ from eval.common import (
     generate_one,
     get_dataset_by_name,
     load_model_and_processor,
-    match_boxes_at_threshold,
     parse_categories,
-    parse_json_bboxes,
-    write_csv,
 )
-
-DEFAULT_LOCALIZATION_PROMPTS = [
-    "Locate all anomaly regions. Return JSON only, format: {'bboxes': [[x1,y1,x2,y2], ...]}.",
-    "Find every defect area and output JSON only as {'bboxes': [[x1,y1,x2,y2], ...]}.",
-    "Please output anomaly boxes in strict JSON: {'bboxes': [[x1,y1,x2,y2], ...]}.",
-]
 
 
 @dataclass
@@ -152,7 +147,9 @@ class MetricsCalculator:
 
     def save(self, result_dir: Path, dataset: str, seed: int) -> None:
         merged = self._metric_from_counts(self._counts)
-        with open(result_dir / "localization_predictions.json", "w", encoding="utf-8") as f:
+        with open(
+            result_dir / "localization_predictions.json", "w", encoding="utf-8"
+        ) as f:
             json.dump(self._samples, f, ensure_ascii=False, indent=2)
 
         summary = {
