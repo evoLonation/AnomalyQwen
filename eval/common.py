@@ -7,7 +7,9 @@ from typing import Any, Callable, cast
 
 import torch
 from PIL import Image
-from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
+from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor
 
 from data.cached_impl import (
     BTech,
@@ -90,7 +92,7 @@ def load_model_and_processor(model_path: str, bf16: bool):
     model = Qwen3VLForConditionalGeneration.from_pretrained(
         str(model_path), torch_dtype=dtype, attn_implementation="flash_attention_2"
     )
-    processor = AutoProcessor.from_pretrained(str(model_path))
+    processor = Qwen3VLProcessor.from_pretrained(str(model_path))
     model.to(cast(Any, device))
     model.eval()
     return model, processor, device
