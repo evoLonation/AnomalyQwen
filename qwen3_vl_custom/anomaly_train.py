@@ -1,8 +1,11 @@
 from dataclasses import dataclass
+from datetime import datetime
+import json
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+from tqdm import tqdm
 import typer
 from torch import nn
 from torch.utils.data import ConcatDataset, DataLoader
@@ -11,23 +14,75 @@ from data.cached_impl import MVTecAD
 from data.detection_dataset import TensorSample, TensorSampleBatch
 from qwen3_vl_custom.anomaly_expert import DecoupledAnomalyExpert
 from qwen3_vl_custom.loss import binary_dice_loss, focal_loss
+from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
+from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor
 
 
-class SimplePatchExtractor(nn.Module):
-	def __init__(self, patch_size: int = 14, in_channels: int = 3, vit_dim: int = 1024):
+class QwenVisualPatchExtractor(nn.Module):
+	def __init__(self, model_path: str, device: torch.device, bf16: bool = False):
 		super().__init__()
-		self.patch_size = patch_size
-		self.proj = nn.Linear(in_channels * patch_size * patch_size, vit_dim)
+		dtype = torch.bfloat16 if bf16 else torch.float16
+		full_model = Qwen3VLForConditionalGeneration.from_pretrained(
+			model_path,
+			torch_dtype=dtype,
+			attn_implementation="flash_attention_2",
+		)
+		nn.Module.to(full_model, device=device)
+		self.visual = full_model.model.visual
+		del full_model
 
+		processor = Qwen3VLProcessor.from_pretrained(model_path)
+		self.image_processor = getattr(processor, "image_processor")
+		self.device = device
+
+		self.visual.eval()
+		for p in self.visual.parameters():
+			p.requires_grad = False
+
+	@torch.no_grad()
+	def _extract_pre_merge_tokens(self, pixel_values: torch.Tensor, image_grid_thw: torch.Tensor) -> torch.Tensor:
+		hidden_states = self.visual.patch_embed(pixel_values)
+		pos_embeds = self.visual.fast_pos_embed_interpolate(image_grid_thw)
+		hidden_states = hidden_states + pos_embeds
+
+		rotary_pos_emb = self.visual.rot_pos_emb(image_grid_thw)
+		seq_len, _ = hidden_states.size()
+		hidden_states = hidden_states.reshape(seq_len, -1)
+		rotary_pos_emb = rotary_pos_emb.reshape(seq_len, -1)
+		emb = torch.cat((rotary_pos_emb, rotary_pos_emb), dim=-1)
+		position_embeddings = (emb.cos(), emb.sin())
+
+		cu_seqlens = torch.repeat_interleave(image_grid_thw[:, 1] * image_grid_thw[:, 2], image_grid_thw[:, 0]).cumsum(
+			dim=0,
+			dtype=torch.int32,
+		)
+		cu_seqlens = F.pad(cu_seqlens, (1, 0), value=0)
+
+		for blk in self.visual.blocks:
+			hidden_states = blk(
+				hidden_states,
+				cu_seqlens=cu_seqlens,
+				position_embeddings=position_embeddings,
+			)
+		return hidden_states
+
+	@torch.no_grad()
 	def forward(self, images: torch.Tensor):
-		bsz, _, height, width = images.shape
-		patches = torch.nn.functional.unfold(images, kernel_size=self.patch_size, stride=self.patch_size)
-		patches = patches.transpose(1, 2)
-		patch_tokens = self.proj(patches)
+		image_list = [img.detach().cpu() for img in images]
+		image_inputs = self.image_processor(images=image_list, return_tensors="pt")
 
-		patch_h = height // self.patch_size
-		patch_w = width // self.patch_size
-		patch_hw = torch.tensor([[patch_h, patch_w]] * bsz, device=images.device)
+		pixel_values = image_inputs["pixel_values"].to(self.device, dtype=self.visual.dtype)
+		image_grid_thw = image_inputs["image_grid_thw"].to(self.device)
+
+		pre_merge_tokens = self._extract_pre_merge_tokens(pixel_values, image_grid_thw)
+		split_sizes = image_grid_thw.prod(-1).tolist()
+		token_list = torch.split(pre_merge_tokens, split_sizes)
+
+		if len({tokens.shape[0] for tokens in token_list}) != 1:
+			raise ValueError("Batch has variable token lengths. Please keep a fixed image_size during training.")
+
+		patch_tokens = torch.stack(token_list, dim=0)
+		patch_hw = image_grid_thw[:, 1:3].to(device=patch_tokens.device)
 		return patch_tokens, patch_hw
 
 
@@ -51,6 +106,10 @@ def parse_categories(categories: str) -> list[str] | None:
 		return None
 	return cats
 
+
+def append_metrics_jsonl(save_dir: str, payload: dict):
+	with open(Path(save_dir) / "history.jsonl", "a", encoding="utf-8") as f:
+		f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 @dataclass
 class TrainerConfig:
@@ -91,6 +150,7 @@ class AnomalyExpertTrainer:
 		masks = batch.masks.to(self.device)
 
 		patch_tokens, patch_hw = self.patch_extractor(images)
+		patch_tokens = patch_tokens.to(dtype=next(self.model.parameters()).dtype)
 		outputs = self.model(patch_tokens)
 
 		global_loss = F.binary_cross_entropy_with_logits(outputs["global_logit"], labels)
@@ -123,7 +183,7 @@ class AnomalyExpertTrainer:
 
 	def train_one_epoch(self, epoch: int):
 		self.model.train()
-		self.patch_extractor.train()
+		self.patch_extractor.eval()
 
 		running = {
 			"loss": 0.0,
@@ -133,7 +193,7 @@ class AnomalyExpertTrainer:
 			"dice_loss": 0.0,
 		}
 
-		for batch in self.train_loader:
+		for batch in tqdm(self.train_loader):
 			self.optimizer.zero_grad(set_to_none=True)
 			loss_dict = self._compute_loss(batch)
 			loss_dict["loss"].backward()
@@ -157,13 +217,20 @@ class AnomalyExpertTrainer:
 			f"focal={running['focal_loss']:.6f} "
 			f"dice={running['dice_loss']:.6f}"
 		)
+		append_metrics_jsonl(
+			self.config.save_dir,
+			{
+				"time": datetime.now().isoformat(timespec="seconds"),
+				"epoch": epoch,
+				**running,
+			},
+		)
 		return running
 
 	def save_checkpoint(self, epoch: int, metrics: dict[str, float]):
 		ckpt = {
 			"epoch": epoch,
 			"model": self.model.state_dict(),
-			"patch_extractor": self.patch_extractor.state_dict(),
 			"optimizer": self.optimizer.state_dict(),
 			"metrics": metrics,
 			"config": self.config.__dict__,
@@ -205,24 +272,25 @@ app = typer.Typer(help="Anomaly expert training.", pretty_exceptions_enable=Fals
 
 @app.command()
 def main(
+	model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
 	categories: str = "",
 	image_size: int = 448,
 	vit_dim: int = 1024,
 	llm_dim: int = 2560,
 	num_queries: int = 8,
 	qformer_depth: int = 3,
-	patch_size: int = 14,
 	epochs: int = 5,
 	batch_size: int = 4,
 	num_workers: int = 4,
 	lr: float = 1e-4,
 	weight_decay: float = 1e-4,
-	save_dir: str = "./output/anomaly_expert_ckpt",
+	save_dir: str = "./output/anomaly_expert",
 	save_every: int = 1,
 	lambda_global: float = 1.0,
 	lambda_local: float = 2.0,
 	focal_alpha: float = 0.25,
 	focal_gamma: float = 2.0,
+	bf16: bool = False,
 ):
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -253,14 +321,14 @@ def main(
 		num_queries=num_queries,
 		qformer_depth=qformer_depth,
 	).to(device)
-	patch_extractor = SimplePatchExtractor(
-		patch_size=patch_size,
-		in_channels=3,
-		vit_dim=vit_dim,
-	).to(device)
+	patch_extractor = QwenVisualPatchExtractor(
+		model_path=model_path,
+		device=device,
+		bf16=bf16,
+	)
 
 	optimizer = torch.optim.AdamW(
-		list(model.parameters()) + list(patch_extractor.parameters()),
+		list(model.parameters()),
 		lr=cfg.lr,
 		weight_decay=cfg.weight_decay,
 	)
