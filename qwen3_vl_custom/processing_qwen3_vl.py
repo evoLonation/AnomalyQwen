@@ -110,12 +110,21 @@ class Qwen3VLProcessor(ProcessorMixin):
             if getattr(tokenizer, "vision_end_token_id", None)
             else tokenizer.convert_tokens_to_ids(self.vision_end_token)
         )
+        self.anomaly_token = (
+            "<|anomaly_token|>" if not hasattr(tokenizer, "anomaly_token") else tokenizer.anomaly_token
+        )
+        self.anomaly_token_id = (
+            tokenizer.anomaly_token_id
+            if getattr(tokenizer, "anomaly_token_id", None)
+            else tokenizer.convert_tokens_to_ids(self.anomaly_token)
+        )
 
     def __call__(
         self,
         images: ImageInput = None,
         text: Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]] = None,
         videos: VideoInput = None,
+        num_anomaly_tokens = 8,
         **kwargs: Unpack[Qwen3VLProcessorKwargs],
     ) -> BatchFeature:
         """
@@ -192,6 +201,11 @@ class Qwen3VLProcessor(ProcessorMixin):
                     text[i] = text[i].replace(self.image_token, "<|placeholder|>" * num_image_tokens, 1)
                     index += 1
                 text[i] = text[i].replace("<|placeholder|>", self.image_token)
+
+        for i in range(len(text)):
+            while self.anomaly_token in text[i]:
+                text[i] = text[i].replace(self.anomaly_token, "<|placeholder|>" * num_anomaly_tokens, 1)
+            text[i] = text[i].replace("<|placeholder|>", self.anomaly_token)
 
         if video_grid_thw is not None:
             merge_length = self.video_processor.merge_size**2

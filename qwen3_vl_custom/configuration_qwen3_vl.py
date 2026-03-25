@@ -265,6 +265,9 @@ class Qwen3VLConfig(PretrainedConfig):
         vision_start_token_id=151652,
         vision_end_token_id=151653,
         tie_word_embeddings=False,
+        use_anomaly_expert=False,
+        anomaly_token_id=None,
+        anomaly_num_tokens=8,
         **kwargs,
     ):
         if isinstance(vision_config, dict):
@@ -281,6 +284,9 @@ class Qwen3VLConfig(PretrainedConfig):
         self.video_token_id = video_token_id
         self.vision_start_token_id = vision_start_token_id
         self.vision_end_token_id = vision_end_token_id
+        self.use_anomaly_expert = use_anomaly_expert
+        self.anomaly_token_id = anomaly_token_id
+        self.anomaly_num_tokens = anomaly_num_tokens
         super().__init__(**kwargs, tie_word_embeddings=tie_word_embeddings)
 
 

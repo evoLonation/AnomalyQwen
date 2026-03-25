@@ -42,6 +42,8 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import check_model_inputs
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
 
+from qwen3_vl_custom.anomaly_expert import QFormerEncoder, AnomalyTokenMLP
+
 
 class Qwen3VLVisionMLP(nn.Module):
     def __init__(self, config):
@@ -700,7 +702,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         patch_pos_embeds = torch.cat(patch_pos_embeds_permute)
         return patch_pos_embeds
 
-    def forward(self, hidden_states: torch.Tensor, grid_thw: torch.Tensor, **kwargs) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, grid_thw: torch.Tensor, return_pre_merge: bool, **kwargs) -> torch.Tensor:
         """
         Args:
             hidden_states (`torch.Tensor` of shape `(seq_len, hidden_size)`):
@@ -748,9 +750,11 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
                 )
                 deepstack_feature_lists.append(deepstack_feature)
 
-        hidden_states = self.merger(hidden_states)
-
-        return hidden_states, deepstack_feature_lists
+        merged_hidden_states = self.merger(hidden_states)
+        if return_pre_merge:
+            return merged_hidden_states, deepstack_feature_lists, hidden_states 
+        else:
+            return merged_hidden_states, deepstack_feature_lists, None
 
 
 @auto_docstring(
@@ -896,6 +900,9 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
         super().__init__(config)
         self.visual = Qwen3VLVisionModel._from_config(config.vision_config)
         self.language_model = Qwen3VLTextModel._from_config(config.text_config)
+        if config.use_anomaly_expert:
+            self.anomaly_expert = QFormerEncoder(dim=config.vision_config.hidden_size, num_queries=config.anomaly_num_tokens)
+            self.anomaly_mlp = AnomalyTokenMLP(config.vision_config.hidden_size, config.text_config.hidden_size)
         self.rope_deltas = None  # cache rope_deltas here
 
         # Initialize weights and apply final processing
@@ -1045,9 +1052,9 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
                 The temporal, height and width of feature shape of each video in LLM.
         """
         # Same implementation as for images
-        return self.get_image_features(pixel_values_videos, video_grid_thw)
+        return self.get_image_features(pixel_values_videos, video_grid_thw)[:2]
 
-    def get_image_features(self, pixel_values: torch.FloatTensor, image_grid_thw: Optional[torch.LongTensor] = None):
+    def get_image_features(self, pixel_values: torch.FloatTensor, image_grid_thw: Optional[torch.LongTensor] = None, return_pre_merge: bool = False):
         """
         Encodes images into continuous embeddings that can be forwarded to the language model. The deepstack visual features are also returned.
 
@@ -1058,10 +1065,10 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
                 The temporal, height and width of feature shape of each image in LLM.
         """
         pixel_values = pixel_values.type(self.visual.dtype)
-        image_embeds, deepstack_image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
+        image_embeds, deepstack_image_embeds, pre_merged_embeds = self.visual(pixel_values, grid_thw=image_grid_thw, return_pre_merge=return_pre_merge)
         split_sizes = (image_grid_thw.prod(-1) // self.visual.spatial_merge_size**2).tolist()
         image_embeds = torch.split(image_embeds, split_sizes)
-        return image_embeds, deepstack_image_embeds
+        return image_embeds, deepstack_image_embeds, pre_merged_embeds
 
     def get_placeholder_mask(
         self,
@@ -1103,6 +1110,33 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
 
         return special_image_mask, special_video_mask
 
+    def get_anomaly_placeholder_mask(
+        self,
+        input_ids: torch.LongTensor,
+        inputs_embeds: torch.FloatTensor,
+        anomaly_features: Optional[torch.FloatTensor] = None,
+    ):
+        """
+        Obtains anomaly placeholder mask from `input_ids` or `inputs_embeds`, and checks that the placeholder token count is
+        equal to the length of multimodal features. If the lengths are different, an error is raised.
+        """
+        if input_ids is None:
+            special_anomaly_mask = inputs_embeds == self.get_input_embeddings()(
+                torch.tensor(self.config.anomaly_token_id, dtype=torch.long, device=inputs_embeds.device)
+            )
+            special_anomaly_mask = special_anomaly_mask.all(-1)
+        else:
+            special_anomaly_mask = input_ids == self.config.anomaly_token_id
+
+        n_anomaly_tokens = special_anomaly_mask.sum()
+        special_anomaly_mask = special_anomaly_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
+        if anomaly_features is not None and inputs_embeds[special_anomaly_mask].numel() != anomaly_features.numel():
+            raise ValueError(
+                f"Anomaly features and anomaly tokens do not match: tokens: {n_anomaly_tokens}, features {anomaly_features.shape[0]}"
+            )
+
+        return special_anomaly_mask
+
     @auto_docstring
     @check_model_inputs
     def forward(
@@ -1135,12 +1169,21 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
         video_mask = None
 
         if pixel_values is not None:
-            image_embeds, deepstack_image_embeds = self.get_image_features(pixel_values, image_grid_thw)
+            image_embeds, deepstack_image_embeds, pre_merged_embeds = self.get_image_features(
+                pixel_values, image_grid_thw, return_pre_merge=self.config.use_anomaly_expert
+            )
             image_embeds = torch.cat(image_embeds, dim=0).to(inputs_embeds.device, inputs_embeds.dtype)
             image_mask, _ = self.get_placeholder_mask(
                 input_ids, inputs_embeds=inputs_embeds, image_features=image_embeds
             )
             inputs_embeds = inputs_embeds.masked_scatter(image_mask, image_embeds)
+            if self.config.use_anomaly_expert:
+                anomaly_embeds = self.anomaly_expert(pre_merged_embeds)
+                anomaly_embeds = self.anomaly_mlp(anomaly_embeds)
+                anomaly_mask = self.get_anomaly_placeholder_mask(
+                    input_ids, inputs_embeds=inputs_embeds, anomaly_features=anomaly_embeds
+                )
+                inputs_embeds = inputs_embeds.masked_scatter(anomaly_mask, anomaly_embeds)
 
         if pixel_values_videos is not None:
             video_embeds, deepstack_video_embeds = self.get_video_features(pixel_values_videos, video_grid_thw)
