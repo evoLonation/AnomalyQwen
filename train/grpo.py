@@ -16,17 +16,7 @@ from common.localization import (
     DEFAULT_LOCALIZATION_PROMPTS,
 )
 from data.bbox_dataset import BBoxDataset
-from data.cached_impl import (
-    BTech,
-    MPDD,
-    MVTecAD,
-    MVTecLOCO,
-    RealIAD,
-    RealIADDevidedByAngle,
-    VisA,
-    _3CAD,
-)
-from data.detection_dataset import DetectionDataset
+from data.utils import get_dataset_by_name, parse_categories
 
 
 # 你这个报错已经定位并修复，根因是多模态样本在进入 HF datasets 后被“字段对齐”，
@@ -66,25 +56,6 @@ class TrainSample:
     label: bool
     image_path: str
     category: str
-
-
-def get_dataset_by_name(dataset_name: str) -> DetectionDataset:
-    registry: dict[str, Any] = {
-        "mvtecad": MVTecAD,
-        "visa": VisA,
-        "realiad": RealIAD,
-        "realiad_angle": RealIADDevidedByAngle,
-        "mvtec_loco": MVTecLOCO,
-        "mpdd": MPDD,
-        "btad": BTech,
-        "3cad": _3CAD,
-    }
-    key = dataset_name.lower()
-    if key not in registry:
-        raise ValueError(
-            f"unknown dataset={dataset_name}, choices={sorted(registry.keys())}"
-        )
-    return registry[key]()
 
 
 def extract_completion_text(completion: Any) -> str:
@@ -133,7 +104,7 @@ def build_localization_reward(iou_threshold: float):
 
             if sample_label and len(sample_gt_boxes) > 0:
                 denom = 2 * tp + fp + fn
-				# F1 = 2 * precision * recall / (precision + recall) = 2 * tp / (2 * tp + fp + fn) 
+                # F1 = 2 * precision * recall / (precision + recall) = 2 * tp / (2 * tp + fp + fn)
                 box_f1 = (2 * tp / denom) if denom > 0 else 0.0
                 reward = 0.6 * best_iou + 0.4 * box_f1
                 rewards.append(reward)
@@ -146,13 +117,6 @@ def build_localization_reward(iou_threshold: float):
         return rewards
 
     return reward_fn
-
-
-def parse_categories(categories: str) -> list[str] | None:
-    parsed = [x.strip() for x in categories.split(",") if x.strip()]
-    if len(parsed) == 0:
-        return None
-    return parsed
 
 
 def build_grpo_dataset(

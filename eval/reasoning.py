@@ -10,9 +10,9 @@ from tqdm import tqdm
 from eval.common import (
     JsonlAppendCache,
     ensure_result_dir,
-    generate_multi_turn,
     load_model_and_processor,
 )
+from common.generate import generate_multi_turn
 
 
 @dataclass

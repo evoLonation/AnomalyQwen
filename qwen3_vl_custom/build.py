@@ -1,6 +1,6 @@
-
 from pathlib import Path
 import json
+from PIL import Image
 
 import torch
 import typer
@@ -97,10 +97,10 @@ def _collect_trainable_stats(model: Qwen3VLForConditionalGeneration) -> dict:
 
 
 def build_model(
-    base_model_path: str,
-    qformer_path: str,
-    output_dir: str,
-    chat_template_path: str,
+    base_model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
+    qformer_path: str = "./output/anomaly_expert",
+    output_dir: str = "./output/qwen3_vl_anomaly",
+    chat_template_path: str = "qwen3_vl_custom/chat_template.jinja",
     anomaly_num_tokens: int = 8,
     trainable_scope: str = "anomaly_only",
     dtype: str = "bfloat16",
@@ -137,7 +137,9 @@ def build_model(
     model_vocab_size = config.text_config.vocab_size
     tokenizer_vocab_size = len(tokenizer)
     target_vocab_size = max(model_vocab_size, tokenizer_vocab_size)
-    print(f"model vocab size: {model_vocab_size}, tokenizer vocab size: {tokenizer_vocab_size}, target vocab size: {target_vocab_size}")
+    print(
+        f"model vocab size: {model_vocab_size}, tokenizer vocab size: {tokenizer_vocab_size}, target vocab size: {target_vocab_size}"
+    )
     if target_vocab_size != model_vocab_size:
         model.resize_token_embeddings(target_vocab_size)
 
@@ -149,7 +151,9 @@ def build_model(
     qformer_state = _extract_qformer_state_dict(raw_ckpt)
 
     if not hasattr(model.model, "anomaly_expert"):
-        raise RuntimeError("model has no anomaly_expert, please check config.use_anomaly_expert")
+        raise RuntimeError(
+            "model has no anomaly_expert, please check config.use_anomaly_expert"
+        )
 
     load_result = model.model.anomaly_expert.load_state_dict(qformer_state)
     _set_trainable_scope(model, trainable_scope)
@@ -184,7 +188,7 @@ def build_model(
 
 
 def load_built_model(
-    model_dir: str,
+    model_dir: str = "./output/qwen3_vl_anomaly",
     dtype: str = "bfloat16",
     device: str = "cuda",
     eval_mode: bool = True,
@@ -224,30 +228,59 @@ def load_built_model(
     }
 
 
-app = typer.Typer(help="Build anomaly-aware Qwen3-VL for downstream finetune.", pretty_exceptions_enable=False)
+def generate_one(
+    model,
+    processor,
+    image_path: Path,
+    user_text: str,
+    max_new_tokens: int,
+    device: str,
+) -> str:
+    image = Image.open(image_path).convert("RGB")
 
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "image": str(image_path)},
+                {"type": "text", "text": user_text},
+            ],
+        }
+    ]
 
-@app.command()
-def main(
-    base_model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
-    qformer_path: str = "./output/anomaly_expert",
-    output_dir: str = "./output/qwen3_vl_anomaly",
-    chat_template_path: str = "qwen3_vl_custom/chat_template.jinja",
-    anomaly_num_tokens: int = 8,
-    trainable_scope: str = "anomaly_only",  # full|anomaly_only|vision_anomaly|llm_anomaly
-    dtype: str = "bfloat16",  # float16|bfloat16|float32
-):
-    build_model(
-        base_model_path=base_model_path,
-        qformer_path=qformer_path,
-        output_dir=output_dir,
-        chat_template_path=chat_template_path,
-        anomaly_num_tokens=anomaly_num_tokens,
-        trainable_scope=trainable_scope,
-        dtype=dtype,
+    text = processor.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_anomaly_expert=True
     )
+    print(text)
+    inputs = processor(text=[text], images=[image], return_tensors="pt")
+    inputs = {k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()}
+
+    with torch.no_grad():
+        out = model.generate(
+            **inputs,
+            do_sample=False,
+            temperature=0.0,
+            max_new_tokens=max_new_tokens,
+        )
+
+    input_len = inputs["input_ids"].shape[1]
+    new_tokens = out[:, input_len:]
+    return processor.tokenizer.batch_decode(new_tokens, skip_special_tokens=True)[
+        0
+    ].strip()
 
 
 if __name__ == "__main__":
-    # app()
-    load_built_model("./output/qwen3_vl_anomaly")
+    built = load_built_model("./output/qwen3_vl_anomaly")
+    print(
+        generate_one(
+            built["model"],
+            built["processor"],
+            Path(
+                "~/zhaozy/mvtec_anomaly_detection/bottle/test/good/000.png"
+            ).expanduser(),
+            "请判断这张图片中是否有异常，并说明理由, 同时你有没有看到若干个anomaly semantic features",
+            max_new_tokens=512,
+            device=built["device"],
+        )
+    )

@@ -1,6 +1,6 @@
 from data.base import Dataset
 from data.detection_dataset import DetectionDataset
-from data.utils import Transform
+from data.transform import Transform
 
 
 class CombinedDataset(DetectionDataset):

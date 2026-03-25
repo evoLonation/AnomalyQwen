@@ -16,7 +16,7 @@ from common.image import (
 from common.image_size import ImageResize, ImageSize
 from common.utils import h5writer
 from data.base import ListDataset
-from data.utils import Transform
+from data.transform import Transform
 
 from .detection_dataset import (
     Dataset,

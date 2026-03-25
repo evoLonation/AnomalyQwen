@@ -19,3 +19,7 @@ typer
 datasets
 trl
 wandb
+torchmetrics
+torcheval
+scikit-image
+scikit-learn

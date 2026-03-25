@@ -7,15 +7,14 @@ from typing import Any
 import typer
 from tqdm import tqdm
 
+from data.utils import get_dataset_by_name, parse_categories
 from eval.common import (
     JsonlAppendCache,
     ensure_result_dir,
-    generate_one,
-    get_dataset_by_name,
     load_model_and_processor,
-    parse_categories,
     yes_no_from_text,
 )
+from common.generate import generate_one
 
 DEFAULT_DETECTION_PROMPTS = [
     "Are there any visible anomalies in this image? Please answer Yes or No first.",

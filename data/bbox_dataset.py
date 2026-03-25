@@ -10,7 +10,7 @@ from common.image import Image
 from common.image_tool import aggregate_images, draw_bbox
 from data.base import Dataset, DatasetOverrideGetItem
 from data.detection_dataset import DetectionDataset, MetaSample, TensorSample
-from data.utils import Transform
+from data.transform import Transform
 
 
 @dataclass
@@ -188,8 +188,9 @@ class BBoxDataset(DetectionDataset):
         return bboxes
 
 if __name__ == "__main__":
-    from data.cached_impl import VisA
-    dataset = BBoxDataset(VisA(), rebuild_cache=True)
+    from data.cached_impl import VisA, MVTecAD
+    # dataset = BBoxDataset(VisA(), rebuild_cache=True)
+    dataset = BBoxDataset(MVTecAD())
     for category in dataset.get_categories():
         print(f"Generating bbox views for category: {category}")
         dataset.generate_bbox_views(category, only_with_bbox=True)

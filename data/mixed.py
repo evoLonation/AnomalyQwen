@@ -11,7 +11,7 @@ from data.detection_dataset import (
     TensorSample,
     TensorSampleBatch,
 )
-from data.utils import Transform
+from data.transform import Transform
 
 
 @dataclass

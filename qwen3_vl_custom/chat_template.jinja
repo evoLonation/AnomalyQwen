@@ -47,7 +47,7 @@
                     {%- if add_vision_id %}Picture {{ image_count.value }}: {% endif -%}
                     <|vision_start|><|image_pad|><|vision_end|>
                     {%- if enable_anomaly_expert %}
-                        Anomaly semantic features: <|vision_start|><|anomaly_token|><|vision_end|>
+                    Anomaly semantic features: <|vision_start|><|anomaly_token|><|vision_end|>
                     {%- endif %}
                 {%- elif content.type == 'video' or 'video' in content %}
                     {%- set video_count.value = video_count.value + 1 %}
@@ -104,7 +104,7 @@
                     {%- if add_vision_id %}Picture {{ image_count.value }}: {% endif -%}
                     <|vision_start|><|image_pad|><|vision_end|>
                     {%- if enable_anomaly_expert %}
-                        Anomaly semantic features: <|vision_start|><|anomaly_token|><|vision_end|>
+                    Anomaly semantic features: <|vision_start|><|anomaly_token|><|vision_end|>
                     {%- endif %}
                 {%- elif content.type == 'video' or 'video' in content %}
                     {%- set video_count.value = video_count.value + 1 %}

@@ -17,14 +17,13 @@ from common.localization import (
 )
 from data.bbox_dataset import BBoxDataset
 
+from data.utils import get_dataset_by_name, parse_categories
 from eval.common import (
     JsonlAppendCache,
     ensure_result_dir,
-    generate_one,
-    get_dataset_by_name,
     load_model_and_processor,
-    parse_categories,
 )
+from common.generate import generate_one
 
 
 @dataclass
@@ -195,13 +194,19 @@ def visualize_bbox(
     if len(batch_images) > 0:
         aggregate_images(batch_images, cols=4).save(output_dir / f"{batch_id}.png")
 
+def namer(model: str, dataset: str, suffix: str) -> str:
+    name = f"localization_{model}_{dataset}"
+    if suffix:
+        name += f"_{suffix}"
+    return name
+
 
 app = typer.Typer(help="Localization evaluator.", pretty_exceptions_enable=False)
 
 
 @app.command()
 def main(
-    name: str = "localization",
+    model_name: str = "origin",
     model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
     dataset: str = "visa",  # mvtecad|visa|realiad|realiad_angle|mvtec_loco|mpdd|btad|3cad
     categories: str = "",
@@ -211,7 +216,9 @@ def main(
     iou_threshold: float = 0.5,
     bf16: bool = False,
     visualize: bool = False,
+    suffix: str = "",
 ):
+    name = namer(model_name, dataset, suffix)
     result_dir = ensure_result_dir(name)
     cache = JsonlAppendCache(result_dir / "cache.jsonl")
 

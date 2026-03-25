@@ -2,7 +2,7 @@ from pathlib import Path
 import json
 
 from data.base import Dataset, DatasetOverrideGetItem
-from data.utils import Transform
+from data.transform import Transform
 
 from .cached_dataset import CachedDataset
 from .detection_dataset import MetaSample

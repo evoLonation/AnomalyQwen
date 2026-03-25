@@ -1068,6 +1068,15 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
         image_embeds, deepstack_image_embeds, pre_merged_embeds = self.visual(pixel_values, grid_thw=image_grid_thw, return_pre_merge=return_pre_merge)
         split_sizes = (image_grid_thw.prod(-1) // self.visual.spatial_merge_size**2).tolist()
         image_embeds = torch.split(image_embeds, split_sizes)
+
+        if pre_merged_embeds is not None:
+            pre_merge_split_sizes = image_grid_thw.prod(-1).tolist()
+            pre_merged_embeds = torch.split(pre_merged_embeds, pre_merge_split_sizes)
+
+            # Keep a batched tensor when all images share the same patch length.
+            if len({x.shape[0] for x in pre_merged_embeds}) == 1:
+                pre_merged_embeds = torch.stack(pre_merged_embeds, dim=0)
+
         return image_embeds, deepstack_image_embeds, pre_merged_embeds
 
     def get_placeholder_mask(
@@ -1178,8 +1187,18 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
             )
             inputs_embeds = inputs_embeds.masked_scatter(image_mask, image_embeds)
             if self.config.use_anomaly_expert:
-                anomaly_embeds = self.anomaly_expert(pre_merged_embeds)
+                if isinstance(pre_merged_embeds, (list, tuple)):
+                    anomaly_embeds = torch.cat(
+                        [self.anomaly_expert(x.unsqueeze(0)).squeeze(0) for x in pre_merged_embeds],
+                        dim=0,
+                    )
+                else:
+                    if pre_merged_embeds.dim() == 2:
+                        pre_merged_embeds = pre_merged_embeds.unsqueeze(0)
+                    anomaly_embeds = self.anomaly_expert(pre_merged_embeds)
+
                 anomaly_embeds = self.anomaly_mlp(anomaly_embeds)
+                anomaly_embeds = anomaly_embeds.reshape(-1, anomaly_embeds.shape[-1])
                 anomaly_mask = self.get_anomaly_placeholder_mask(
                     input_ids, inputs_embeds=inputs_embeds, anomaly_features=anomaly_embeds
                 )

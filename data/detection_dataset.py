@@ -24,7 +24,7 @@ from common.utils import Mixinable
 from data.base import Dataset, ListDataset
 from common.image import Image, generate_empty_mask, generate_image, generate_mask
 
-from .utils import ImageResize, ImageSize, Transform, normalize_image
+from .transform import ImageResize, ImageSize, Transform, normalize_image
 
 
 T = TypeVar("T")
