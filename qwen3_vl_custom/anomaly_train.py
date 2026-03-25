@@ -262,7 +262,7 @@ class AnomalyExpertTrainer:
         save_path = Path(self.config.save_dir) / f"epoch_{epoch:03d}.pt"
         torch.save(ckpt, save_path)
 
-    def fit(self):
+    def start(self):
         for epoch in range(1, self.config.epochs + 1):
             metrics = self.train_one_epoch(epoch)
             if epoch % self.config.save_every == 0:
@@ -365,7 +365,7 @@ def main(
         device=device,
         config=cfg,
     )
-    trainer.fit()
+    trainer.start()
 
 
 if __name__ == "__main__":

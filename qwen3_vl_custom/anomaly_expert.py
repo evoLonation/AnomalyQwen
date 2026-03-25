@@ -51,6 +51,18 @@ class QFormerEncoder(nn.Module):
             queries = layer(queries, patch_tokens)
         return queries
 
+class AnomalyTokenMLP(nn.Module):
+    def __init__(self, vit_dim: int, llm_dim: int):
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(vit_dim, llm_dim),
+            nn.GELU(),
+            nn.Linear(llm_dim, llm_dim),
+        )
+
+    def forward(self, anomaly_tokens: torch.Tensor) -> torch.Tensor:
+        # anomaly_tokens: [B, num_anomaly_tokens, vit_dim]
+        return self.mlp(anomaly_tokens)
 
 class DecoupledAnomalyExpert(nn.Module):
     def __init__(
@@ -85,11 +97,7 @@ class DecoupledAnomalyExpert(nn.Module):
         self.local_query_proj = nn.Linear(vit_dim, vit_dim)
 
         # stage-2 branch: map 8 anomaly tokens into text embedding space
-        self.token_to_text = nn.Sequential(
-            nn.Linear(vit_dim, llm_dim),
-            nn.GELU(),
-            nn.Linear(llm_dim, llm_dim),
-        )
+        self.token_to_text = AnomalyTokenMLP(vit_dim, llm_dim)
 
     def forward(self, patch_tokens: torch.Tensor):
         # patch_tokens: [B, N, D], N is pre-merge patch length
