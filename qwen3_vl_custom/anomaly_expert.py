@@ -115,8 +115,13 @@ class QwenVisualPatchExtractor(nn.Module):
 
     @torch.no_grad()
     def _extract_pre_merge_tokens(
-        self, pixel_values: torch.Tensor, image_grid_thw: torch.Tensor
-    ) -> torch.Tensor:
+        self,
+        pixel_values: torch.Tensor,
+        image_grid_thw: torch.Tensor,
+        output_layers: list[int] | None = None,
+    ) -> list[torch.Tensor]:
+        if output_layers is None:
+            output_layers = [len(self.visual.blocks) - 1]
         hidden_states = self.visual.patch_embed(pixel_values)
         pos_embeds = self.visual.fast_pos_embed_interpolate(image_grid_thw)
         hidden_states = hidden_states + pos_embeds
@@ -136,17 +141,19 @@ class QwenVisualPatchExtractor(nn.Module):
         )
         cu_seqlens = F.pad(cu_seqlens, (1, 0), value=0)
 
-        for blk in self.visual.blocks[:12]:
+        outputs = []
+        for layer_i, blk in enumerate(self.visual.blocks):
             hidden_states = blk(
                 hidden_states,
                 cu_seqlens=cu_seqlens,
                 position_embeddings=position_embeddings,
             )
-        hidden_states = self.post_norm(hidden_states)
-        return hidden_states
+            if layer_i in output_layers:
+                outputs.append(self.post_norm(hidden_states))
+        return outputs
 
     @torch.no_grad()
-    def forward(self, images: torch.Tensor):
+    def forward(self, images: torch.Tensor, output_layers: list[int] | None = None):
         image_list = [img.detach().cpu() for img in images]
         image_inputs = self.image_processor(images=image_list, return_tensors="pt")
 
@@ -155,41 +162,41 @@ class QwenVisualPatchExtractor(nn.Module):
         )
         image_grid_thw = image_inputs["image_grid_thw"].to(self.device)
 
-        pre_merge_tokens = self._extract_pre_merge_tokens(pixel_values, image_grid_thw)
+        pre_merge_tokens_list = self._extract_pre_merge_tokens(
+            pixel_values, image_grid_thw, output_layers
+        )
         split_sizes = image_grid_thw.prod(-1).tolist()
-        token_list = torch.split(pre_merge_tokens, split_sizes)
+        patch_tokens_list = []
+        for pre_merge_tokens in pre_merge_tokens_list:
+            token_list = torch.split(pre_merge_tokens, split_sizes)
 
-        if len({tokens.shape[0] for tokens in token_list}) != 1:
-            raise ValueError(
-                "Batch has variable token lengths. Please keep a fixed image_size during training."
-            )
+            if len({tokens.shape[0] for tokens in token_list}) != 1:
+                raise ValueError(
+                    "Batch has variable token lengths. Please keep a fixed image_size during training."
+                )
 
-        patch_tokens = torch.stack(token_list, dim=0)
+            patch_tokens = torch.stack(token_list, dim=0)
+            patch_tokens_list.append(patch_tokens)
         assert (
             image_grid_thw[0, 0] == 1
         ), "Batch size > 1 with multiple images per sample is not supported."
-        patch_hw = image_grid_thw[:, 1:3].to(device=patch_tokens.device)
+        patch_hw = image_grid_thw[:, 1:3].to(device=patch_tokens_list[-1].device)
         assert (
             len({(hw[0].item(), hw[1].item()) for hw in patch_hw}) == 1
         ), "All images must have the same patch grid size."
-        return patch_tokens, (patch_hw[0][0].item(), patch_hw[0][1].item())
+        return patch_tokens_list, (patch_hw[0][0].item(), patch_hw[0][1].item())
 
 
-class DecoupledAnomalyExpert(nn.Module):
+class AnomalyExpertLayer(nn.Module):
     def __init__(
         self,
-        patch_extractor: QwenVisualPatchExtractor,
         vit_dim: int,
-        llm_dim: int,
         num_queries: int = 8,
         qformer_depth: int = 3,
         qformer_heads: int = 8,
         dropout: float = 0.0,
     ):
         super().__init__()
-        self.vit_dim = vit_dim
-        self.llm_dim = llm_dim
-
         self.qformer = QFormerEncoder(
             dim=vit_dim,
             num_queries=num_queries,
@@ -212,13 +219,7 @@ class DecoupledAnomalyExpert(nn.Module):
 
         # self.local_concat_proj = nn.Linear(vit_dim * 2, 1)
 
-        # 用列表包起来防止被nn.Module认为是子模块，从而不参与训练
-        patch_extractor.eval()
-        for p in patch_extractor.parameters():
-            p.requires_grad = False
-        self.patch_extractor = [patch_extractor]
-
-    def get_scores(self, patch_tokens: torch.Tensor):
+    def forward(self, patch_tokens: torch.Tensor):
         # patch_tokens: [B, N, D], N is pre-merge patch length
         query_tokens = self.qformer(patch_tokens)
 
@@ -257,17 +258,61 @@ class DecoupledAnomalyExpert(nn.Module):
         global_score = local_scores.topk(k=5, dim=1).values.mean(dim=1)  # [B]
         return global_score, local_scores, query_for_local
 
+
+class DecoupledAnomalyExpert(nn.Module):
+    def __init__(
+        self,
+        patch_extractor: QwenVisualPatchExtractor,
+        vit_dim: int,
+        output_layers: list[int] = [5, 11, 17, 23],
+        num_queries: int = 8,
+        qformer_depth: int = 3,
+        qformer_heads: int = 8,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        self.vit_dim = vit_dim
+        self.output_layers = output_layers
+
+        self.expert_list = nn.ModuleList(
+            [
+                AnomalyExpertLayer(
+                    vit_dim=vit_dim,
+                    num_queries=num_queries,
+                    qformer_depth=qformer_depth,
+                    qformer_heads=qformer_heads,
+                    dropout=dropout,
+                )
+                for _ in range(len(output_layers))
+            ]
+        )
+
+        # 用列表包起来防止被nn.Module认为是子模块，从而不参与训练
+        patch_extractor.eval()
+        for p in patch_extractor.parameters():
+            p.requires_grad = False
+        self.patch_extractor = [patch_extractor]
+
     def forward(self, pixel_values: torch.Tensor):
         # pixel_values: [B, C, H, W], already normalized to [0, 1]
-        patch_tokens, patch_hw = self.patch_extractor[0](pixel_values)
-        patch_tokens = patch_tokens.to(dtype=next(self.qformer.parameters()).dtype)
-        global_score, local_scores, query_for_local = self.get_scores(patch_tokens)
-
-        local_patch_map_scores = local_scores.reshape(-1, patch_hw[0], patch_hw[1])
-        local_pixel_map_scores = F.interpolate(
-            local_patch_map_scores.unsqueeze(1),
-            size=pixel_values.shape[2:],
-            mode="bilinear",
-            align_corners=False,
-        ).squeeze(1)
+        patch_tokens_list, patch_hw = self.patch_extractor[0](pixel_values, output_layers=self.output_layers)
+        global_scores_list = []
+        local_pixel_map_scores_list = []
+        query_for_local_list = []
+        for expert, patch_tokens in zip(self.expert_list, patch_tokens_list):
+            patch_tokens = patch_tokens.to(dtype=next(expert.parameters()).dtype)
+            global_score, local_scores, query_for_local = expert(patch_tokens)
+            local_patch_map_scores = local_scores.reshape(-1, patch_hw[0], patch_hw[1])
+            local_pixel_map_scores = F.interpolate(
+                local_patch_map_scores.unsqueeze(1),
+                size=pixel_values.shape[2:],
+                mode="bilinear",
+                align_corners=False,
+            ).squeeze(1)
+            global_scores_list.append(global_score)
+            local_pixel_map_scores_list.append(local_pixel_map_scores)
+            query_for_local_list.append(query_for_local)
+        global_score = torch.stack(global_scores_list, dim=0).mean(dim=0)
+        local_pixel_map_scores = torch.stack(local_pixel_map_scores_list, dim=0).mean(dim=0)
+        query_for_local = torch.stack(query_for_local_list, dim=0)
         return global_score, local_pixel_map_scores, query_for_local

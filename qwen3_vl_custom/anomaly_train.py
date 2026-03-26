@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 from pathlib import Path
@@ -111,7 +111,7 @@ class AnomalyExpertTrainer:
             batch_size=self.config.batch_size,
             category_random=False,
             normal=False,
-            seed=self.config.seed+epoch_i,
+            seed=self.config.seed + epoch_i,
         )
         return DataLoader(
             self.dataset,
@@ -146,16 +146,16 @@ class AnomalyExpertTrainer:
         # local_loss = dice
 
         sim_matrix = torch.matmul(
-            query_for_local, query_for_local.transpose(1, 2)
+            query_for_local, query_for_local.transpose(2, 3)
         )  # [B, num_queries, num_queries]
         # 创建对角线为 0，其余为 1 的 Mask，排除自身与自身的相似度
-        num_queries = sim_matrix.size(1)
+        num_queries = sim_matrix.size(2)
         identity_mask = torch.eye(num_queries, device=self.device).bool()
 
         # 我们希望不同的 query 越正交越好 (相似度趋近于 0 或负数)
         # 惩罚非对角线上的正向相似度
         off_diagonal_sim = sim_matrix[
-            ~identity_mask.unsqueeze(0).expand(images.size(0), -1, -1)
+            ~identity_mask[None, None, ...].expand(*sim_matrix.shape[:2], -1, -1)
         ]
         diversity_loss = F.relu(off_diagonal_sim).mean()
 
@@ -186,7 +186,7 @@ class AnomalyExpertTrainer:
             "dice_loss": 0.0,
             "diversity_loss": 0.0,
         }
-        
+
         train_loader = self.build_train_dataloader(epoch)
 
         for batch in tqdm(train_loader):
@@ -296,7 +296,6 @@ def train(
     categories: str = "",
     image_size: int = 512,
     vit_dim: int = 1024,
-    llm_dim: int = 2560,
     num_queries: int = 8,
     qformer_depth: int = 3,
     epochs: int = 5,
@@ -339,9 +338,10 @@ def train(
             bf16=bf16,
         ),
         vit_dim=vit_dim,
-        llm_dim=llm_dim,
         num_queries=num_queries,
         qformer_depth=qformer_depth,
+        # output_layers=[5, 11, 17, 23],
+        output_layers=[11],
     )
 
     optimizer = torch.optim.AdamW(
