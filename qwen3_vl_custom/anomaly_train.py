@@ -10,9 +10,12 @@ import typer
 from torch import nn
 from torch.utils.data import ConcatDataset, DataLoader
 
+from common.image_size import ImageSize
 from data.cached_impl import MVTecAD, RealIAD, VisA
 from data.detection_dataset import TensorSample, TensorSampleBatch
 from data.detection_dataset import DetectionDataset
+from data.mixed import MixedBatchSampler, MixedDataset
+from data.transform import Transform
 from data.utils import get_dataset_by_name, parse_categories
 from qwen3_vl_custom.anomaly_eval import (
     TensorDetector,
@@ -39,15 +42,15 @@ class TrainerConfig:
     epochs: int = 5
     lr: float = 1e-4
     weight_decay: float = 1e-4
+    dataset: str = "mvtecad"
+    image_size: int = 512
     batch_size: int = 4
-    num_workers: int = 4
     save_dir: str = "./output/anomaly_expert_ckpt"
     save_every: int = 1
     lambda_global: float = 1.0
     lambda_local: float = 2.0
-    focal_alpha: float = 0.25
-    focal_gamma: float = 2.0
     eval_batch_size: int = 4
+    seed: int = 42
 
 
 class ExpertDetector(TensorDetector):
@@ -63,16 +66,13 @@ class ExpertDetector(TensorDetector):
         self.expert.eval()
 
     @torch.no_grad()
-    def __call__(
-        self,
-        pixel_values: torch.Tensor,
-        class_name: str,
-    ) -> DetectionResult:
-
-        global_logit, local_pixel_map = self.expert(pixel_values.to(self.device))
+    def __call__(self, pixel_values: torch.Tensor, class_name: str) -> DetectionResult:
+        global_score, local_pixel_map_scores, _ = self.expert(
+            pixel_values.to(self.device)
+        )
+        # print(global_score)
         return DetectionResult(
-            pred_scores=global_logit.cpu(),
-            anomaly_maps=local_pixel_map.cpu(),
+            pred_scores=global_score, anomaly_maps=local_pixel_map_scores
         )
 
 
@@ -81,7 +81,6 @@ class AnomalyExpertTrainer:
         self,
         model: DecoupledAnomalyExpert,
         optimizer: torch.optim.Optimizer,
-        train_loader: DataLoader,
         eval_dataset: DetectionDataset,
         eval_categories: list[str],
         device: torch.device,
@@ -89,22 +88,47 @@ class AnomalyExpertTrainer:
     ):
         self.model = model
         self.optimizer = optimizer
-        self.train_loader = train_loader
         self.eval_dataset = eval_dataset
         self.eval_categories = eval_categories
         self.device = device
         self.config = config
         Path(config.save_dir).mkdir(parents=True, exist_ok=True)
         self.model.to(device)
+        dataset = get_dataset_by_name(config.dataset)
+        # self.dset.filter_categories(parse_categories(categories))
+        dataset.filter_categories(["bottle"])
+        self.dataset = MixedDataset(
+            dataset,
+            Transform.create(
+                resize=config.image_size,
+                center_crop=ImageSize.square(config.image_size),
+            ),
+        )
+
+    def build_train_dataloader(self, epoch_i: int):
+        sampler = MixedBatchSampler(
+            mixed_dataset=self.dataset,
+            batch_size=self.config.batch_size,
+            category_random=False,
+            normal=False,
+            seed=self.config.seed+epoch_i,
+        )
+        return DataLoader(
+            self.dataset,
+            num_workers=4,
+            pin_memory=True,
+            collate_fn=TensorSample.collate_fn,
+            batch_sampler=sampler,
+        )
 
     def _compute_loss(self, batch: TensorSampleBatch):
         images = batch.images.to(self.device)
         labels = batch.labels.to(self.device).float()
         masks = batch.masks.to(self.device)
 
-        global_logit, local_pixel_map = self.model(images)
+        global_score, local_pixel_map, query_for_local = self.model(images)
 
-        global_loss = F.binary_cross_entropy_with_logits(global_logit, labels)
+        global_loss = F.binary_cross_entropy(global_score, labels)
 
         local_targets = masks.bool()
         local_binary_probs = torch.stack(
@@ -112,25 +136,43 @@ class AnomalyExpertTrainer:
         ).view(-1, 2)
         local_targets_flat = local_targets.view(-1)
 
-        focal = focal_loss(
-            local_binary_probs,
-            local_targets_flat,
-            alpha=self.config.focal_alpha,
-            gamma=int(self.config.focal_gamma),
+        focal = focal_loss(local_binary_probs, local_targets_flat)
+        dice = binary_dice_loss(local_pixel_map, local_targets) + binary_dice_loss(
+            1.0 - local_pixel_map, ~local_targets
         )
-        dice = binary_dice_loss(local_pixel_map, local_targets)
+        # dice = binary_dice_loss(local_pixel_map, local_targets)
         local_loss = focal + dice
+        # local_loss = focal
+        # local_loss = dice
+
+        sim_matrix = torch.matmul(
+            query_for_local, query_for_local.transpose(1, 2)
+        )  # [B, num_queries, num_queries]
+        # 创建对角线为 0，其余为 1 的 Mask，排除自身与自身的相似度
+        num_queries = sim_matrix.size(1)
+        identity_mask = torch.eye(num_queries, device=self.device).bool()
+
+        # 我们希望不同的 query 越正交越好 (相似度趋近于 0 或负数)
+        # 惩罚非对角线上的正向相似度
+        off_diagonal_sim = sim_matrix[
+            ~identity_mask.unsqueeze(0).expand(images.size(0), -1, -1)
+        ]
+        diversity_loss = F.relu(off_diagonal_sim).mean()
 
         total_loss = (
             self.config.lambda_global * global_loss
             + self.config.lambda_local * local_loss
+            + diversity_loss
         )
+        # total_loss = global_loss
+        # total_loss = local_loss
         return {
             "loss": total_loss,
             "global_loss": global_loss,
             "local_loss": local_loss,
             "focal_loss": focal,
             "dice_loss": dice,
+            "diversity_loss": diversity_loss,
         }
 
     def train_one_epoch(self, epoch: int):
@@ -142,9 +184,12 @@ class AnomalyExpertTrainer:
             "local_loss": 0.0,
             "focal_loss": 0.0,
             "dice_loss": 0.0,
+            "diversity_loss": 0.0,
         }
+        
+        train_loader = self.build_train_dataloader(epoch)
 
-        for batch in tqdm(self.train_loader):
+        for batch in tqdm(train_loader):
             self.optimizer.zero_grad(set_to_none=True)
             loss_dict = self._compute_loss(batch)
             loss_dict["loss"].backward()
@@ -155,8 +200,10 @@ class AnomalyExpertTrainer:
             running["local_loss"] += float(loss_dict["local_loss"].detach().item())
             running["focal_loss"] += float(loss_dict["focal_loss"].detach().item())
             running["dice_loss"] += float(loss_dict["dice_loss"].detach().item())
-
-        num_steps = len(self.train_loader)
+            running["diversity_loss"] += float(
+                loss_dict["diversity_loss"].detach().item()
+            )
+        num_steps = len(train_loader)
         for k in running:
             running[k] /= num_steps
 
@@ -166,7 +213,8 @@ class AnomalyExpertTrainer:
             f"global={running['global_loss']:.6f} "
             f"local={running['local_loss']:.6f} "
             f"focal={running['focal_loss']:.6f} "
-            f"dice={running['dice_loss']:.6f}"
+            f"dice={running['dice_loss']:.6f} "
+            f"diversity={running['diversity_loss']:.6f}"
         )
         append_metrics_jsonl(
             self.config.save_dir,
@@ -188,7 +236,6 @@ class AnomalyExpertTrainer:
             dataset=self.eval_dataset,
             categories=self.eval_categories,
             batch_size=self.config.eval_batch_size,
-            num_workers=self.config.num_workers,
             namer=lambda d, ds, b: f"{evaluate_namer(d, ds, b)}_e{epoch:03d}",
         )
 
@@ -229,34 +276,13 @@ class AnomalyExpertTrainer:
                 self.save_checkpoint(epoch, metrics)
 
 
-def build_train_dataloader(
-    dataset: DetectionDataset,
-    batch_size: int,
-    num_workers: int,
-    image_size: int,
-    categories: str = "",
-):
-    dataset.set_resize(image_size)
-    dataset.filter_categories(parse_categories(categories))
-
-    category_datasets = [dataset[category] for category in dataset.get_categories()]
-    train_dataset = ConcatDataset(category_datasets)
-    return DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=True,
-        collate_fn=TensorSample.collate_fn,
-    )
-
-
 def build_eval_dataset(
     dataset: DetectionDataset, image_size: int, categories: str = ""
 ) -> tuple[DetectionDataset, list[str]]:
     dataset.set_resize(image_size)
     selected_categories = parse_categories(categories)
-    dataset.filter_categories(selected_categories)
+    # dataset.filter_categories(selected_categories)
+    dataset.filter_categories(["bottle"])
     return dataset, dataset.get_categories()
 
 
@@ -275,45 +301,33 @@ def train(
     qformer_depth: int = 3,
     epochs: int = 5,
     batch_size: int = 4,
-    num_workers: int = 4,
     lr: float = 1e-4,
     weight_decay: float = 1e-4,
     save_dir: str = "./output/anomaly_expert",
     save_every: int = 1,
     lambda_global: float = 1.0,
     lambda_local: float = 2.0,
-    focal_alpha: float = 0.25,
-    focal_gamma: float = 2.0,
-    eval_set: str = "visa",
+    evalset: str = "visa",
     eval_bs: int = 4,
     bf16: bool = False,
 ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     config = TrainerConfig(
+        dataset=dataset,
         epochs=epochs,
         lr=lr,
         weight_decay=weight_decay,
         batch_size=batch_size,
-        num_workers=num_workers,
         save_dir=save_dir,
         save_every=save_every,
         lambda_global=lambda_global,
         lambda_local=lambda_local,
-        focal_alpha=focal_alpha,
-        focal_gamma=focal_gamma,
         eval_batch_size=eval_bs,
     )
 
-    train_loader = build_train_dataloader(
-        dataset=get_dataset_by_name(dataset),
-        batch_size=batch_size,
-        num_workers=num_workers,
-        image_size=image_size,
-        categories=categories,
-    )
     eval_dataset, eval_categories = build_eval_dataset(
-        dataset=get_dataset_by_name(eval_set),
+        dataset=get_dataset_by_name(evalset),
         image_size=image_size,
         categories=categories,
     )
@@ -331,7 +345,7 @@ def train(
     )
 
     optimizer = torch.optim.AdamW(
-        list(model.parameters()),
+        list([p for p in model.parameters() if p.requires_grad]),
         lr=config.lr,
         weight_decay=config.weight_decay,
     )
@@ -339,7 +353,6 @@ def train(
     trainer = AnomalyExpertTrainer(
         model=model,
         optimizer=optimizer,
-        train_loader=train_loader,
         eval_dataset=eval_dataset,
         eval_categories=eval_categories,
         device=device,

@@ -71,6 +71,18 @@ class Transform:
             return ImageSize.fromhw(center_crop.size)  # type: ignore
         else:
             return None
+    
+    @center_crop.setter
+    def center_crop(self, value: ImageSize | None) -> None:
+        assert (
+            self._created_by_factory
+        ), "center_crop is only available for Transform created by Transform.create()"
+        assert isinstance(self.image_transform, Compose)
+        compose = self.image_transform.transforms
+        if value is not None:
+            compose[0] = CenterCrop(value.hw())
+        else:
+            compose[0] = lambda x: x
 
     @property
     def other_transform(self) -> Any:

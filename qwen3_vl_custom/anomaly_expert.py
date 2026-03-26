@@ -99,11 +99,15 @@ class QwenVisualPatchExtractor(nn.Module):
         )
         nn.Module.to(full_model, device=device)
         self.visual = full_model.model.visual
+        self.post_norm = nn.LayerNorm(
+            full_model.config.vision_config.hidden_size, dtype=dtype
+        )
         del full_model
 
         processor = Qwen3VLProcessor.from_pretrained(model_path)
         self.image_processor = getattr(processor, "image_processor")
         self.device = device
+        self.to(device)
 
         self.visual.eval()
         for p in self.visual.parameters():
@@ -132,12 +136,13 @@ class QwenVisualPatchExtractor(nn.Module):
         )
         cu_seqlens = F.pad(cu_seqlens, (1, 0), value=0)
 
-        for blk in self.visual.blocks:
+        for blk in self.visual.blocks[:12]:
             hidden_states = blk(
                 hidden_states,
                 cu_seqlens=cu_seqlens,
                 position_embeddings=position_embeddings,
             )
+        hidden_states = self.post_norm(hidden_states)
         return hidden_states
 
     @torch.no_grad()
@@ -165,9 +170,9 @@ class QwenVisualPatchExtractor(nn.Module):
         ), "Batch size > 1 with multiple images per sample is not supported."
         patch_hw = image_grid_thw[:, 1:3].to(device=patch_tokens.device)
         assert (
-            len({(hw[0], hw[1]) for hw in patch_hw}) == 1
+            len({(hw[0].item(), hw[1].item()) for hw in patch_hw}) == 1
         ), "All images must have the same patch grid size."
-        return patch_tokens, (patch_hw[0][0], patch_hw[0][1])
+        return patch_tokens, (patch_hw[0][0].item(), patch_hw[0][1].item())
 
 
 class DecoupledAnomalyExpert(nn.Module):
@@ -194,54 +199,75 @@ class DecoupledAnomalyExpert(nn.Module):
         )
 
         # global branch: per-query logit -> max over queries -> BCE
-        self.global_head = nn.Sequential(
-            nn.Linear(vit_dim, 256),
-            nn.GELU(),
-            nn.Linear(256, 1),
-        )
+        # self.global_head = nn.Sequential(
+        #     nn.Linear(vit_dim, 256),
+        #     nn.GELU(),
+        #     nn.Linear(256, 1),
+        # )
 
         # local branch: project query, compute similarity with patch tokens
         self.local_query_proj = nn.Linear(vit_dim, vit_dim)
+        self.local_patch_proj = nn.Linear(vit_dim, vit_dim)
+        self.temperature = nn.Parameter(torch.ones([]) * 0.07)
 
-        self.patch_extractor = patch_extractor
+        # self.local_concat_proj = nn.Linear(vit_dim * 2, 1)
 
-    def get_logits(self, patch_tokens: torch.Tensor):
+        # 用列表包起来防止被nn.Module认为是子模块，从而不参与训练
+        patch_extractor.eval()
+        for p in patch_extractor.parameters():
+            p.requires_grad = False
+        self.patch_extractor = [patch_extractor]
+
+    def get_scores(self, patch_tokens: torch.Tensor):
         # patch_tokens: [B, N, D], N is pre-merge patch length
         query_tokens = self.qformer(patch_tokens)
 
-        global_logits_per_query = self.global_head(query_tokens).squeeze(-1)
-        global_logit = torch.sigmoid(global_logits_per_query.max(dim=1).values)
+        # global_logits_per_query = self.global_head(query_tokens).squeeze(-1)
+        # global_logit = global_logits_per_query.max(dim=1).values
 
         query_for_local = F.normalize(
             self.local_query_proj(query_tokens), dim=-1
         )  # [B, num_queries, D]
-        patch_for_local = F.normalize(patch_tokens, dim=-1)  # [B, N, D]
+        patch_for_local = F.normalize(
+            self.local_patch_proj(patch_tokens), dim=-1
+        )  # [B, N, D]
         local_similarity = torch.matmul(
             query_for_local, patch_for_local.transpose(1, 2)
         )  # [B, num_queries, N]
-        local_logits = torch.sigmoid(local_similarity.max(dim=1).values)  # [B, N]
+        # print(local_logits.min().item(), local_logits.max().item())
+        # print(local_similarity.min().item(), local_similarity.max().item())
+        local_logits = local_similarity / torch.clamp(self.temperature, min=1e-4)
+        # local_logits = local_logits.max(dim=1).values  # [B, N]
+        local_logits = local_logits.logsumexp(dim=1)
+        local_scores = torch.sigmoid(local_logits)
 
-        return global_logit, local_logits
+        # local_scores = (local_similarity + 1) / 2  # scale cosine similarity to [0, 1]
+        # local_scores = local_scores.max(dim=1).values  # [B, N]
+
+        # global_logit = local_logits.max(dim=1).values  # [B]
+
+        # concat_query_patch = torch.cat(
+        #     [patch_tokens[:, :, None, :], query_tokens[:, None, :, :]],
+        #     dim=-1,
+        # )
+        # local_logits = self.local_concat_proj(concat_query_patch).squeeze(-1)
+        # local_logits = local_logits.max(dim=-1).values  # [B, N]
+        # local_scores = torch.sigmoid(local_logits)
+        # global_score = local_scores.max(dim=1).values  # [B]
+        global_score = local_scores.topk(k=5, dim=1).values.mean(dim=1)  # [B]
+        return global_score, local_scores, query_for_local
 
     def forward(self, pixel_values: torch.Tensor):
         # pixel_values: [B, C, H, W], already normalized to [0, 1]
-        patch_tokens, patch_hw = self.patch_extractor(pixel_values)
+        patch_tokens, patch_hw = self.patch_extractor[0](pixel_values)
         patch_tokens = patch_tokens.to(dtype=next(self.qformer.parameters()).dtype)
-        global_logit, local_logits = self.get_logits(patch_tokens)
+        global_score, local_scores, query_for_local = self.get_scores(patch_tokens)
 
-        local_patch_map = local_logits.reshape(-1, patch_hw[0], patch_hw[1])
-        local_pixel_map = F.interpolate(
-            local_patch_map.unsqueeze(1),
+        local_patch_map_scores = local_scores.reshape(-1, patch_hw[0], patch_hw[1])
+        local_pixel_map_scores = F.interpolate(
+            local_patch_map_scores.unsqueeze(1),
             size=pixel_values.shape[2:],
             mode="bilinear",
             align_corners=False,
         ).squeeze(1)
-        return global_logit, local_pixel_map
-
-    def state_dict(self, *args, **kwargs):
-        # Override to exclude patch extractor from state dict since it's not trained.
-        state_dict = super().state_dict(*args, **kwargs)
-        for key in list(state_dict.keys()):
-            if key.startswith("patch_extractor."):
-                del state_dict[key]
-        return state_dict
+        return global_score, local_pixel_map_scores, query_for_local

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from data.detection_dataset import DetectionDataset, TensorSample, TensorSampleBatch
 from qwen3_vl_custom.detector import TensorDetector
@@ -84,7 +85,7 @@ def anomaly_detection(
 
         metrics_calculator = BaseMetricsCalculator(device=torch.device("cuda"))
 
-        for batch in dataloader:
+        for batch in tqdm(dataloader, desc=f"Evaluating category {category}"):
             batch: TensorSampleBatch
             batch = batch.mixin()
             result = detector(batch.images, category)

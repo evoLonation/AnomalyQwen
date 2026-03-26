@@ -3,7 +3,7 @@ import torch
 
 @jaxtyped(typechecker=None)
 def focal_loss(
-    logit: Float[torch.Tensor, "N CLS=2"],
+    input: Float[torch.Tensor, "N CLS=2"],
     target: Bool[torch.Tensor, "N"],
     alpha: float | None = None,
     gamma: int = 2,
@@ -16,14 +16,14 @@ def focal_loss(
     if smooth is not None:
         if smooth < 0 or smooth > 1.0:
             raise ValueError("smooth value should be in [0,1]")
-    num_class = logit.shape[1]
+    num_class = input.shape[1]
 
-    logit_hint: Float[torch.Tensor, "N CLS"] = logit
+    logit_hint: Float[torch.Tensor, "N CLS"] = input
 
     target = target.long()
     target_hint: Int64[torch.Tensor, "N"] = target
 
-    alpha_tensor = torch.ones(num_class, device=logit.device)
+    alpha_tensor = torch.ones(num_class, device=input.device)
     if isinstance(alpha, float):
         alpha_tensor = alpha_tensor * (1 - alpha)
         alpha_tensor[1] = alpha
@@ -31,13 +31,13 @@ def focal_loss(
     alpha_tensor: Float[torch.Tensor, "N"] = alpha_tensor
 
     one_hot_key: Bool[torch.Tensor, "N CLS"] = torch.zeros(
-        target.shape[0], num_class, device=logit.device, dtype=torch.bool
+        target.shape[0], num_class, device=input.device, dtype=torch.bool
     )
     one_hot_key = one_hot_key.scatter_(1, target.unsqueeze(1), 1)
 
     if smooth:
         one_hot_key = torch.clamp(one_hot_key, smooth, 1.0 - smooth)
-    pt: Float[torch.Tensor, "N"] = (one_hot_key * logit).sum(1) + smooth
+    pt: Float[torch.Tensor, "N"] = (one_hot_key * input).sum(1) + smooth
     logpt = pt.log()
 
     gamma = gamma
