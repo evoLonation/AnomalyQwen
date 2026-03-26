@@ -206,16 +206,22 @@ class AnomalyExpertLayer(nn.Module):
         )
 
         # global branch: per-query logit -> max over queries -> BCE
-        # self.global_head = nn.Sequential(
-        #     nn.Linear(vit_dim, 256),
-        #     nn.GELU(),
-        #     nn.Linear(256, 1),
-        # )
+        self.global_head = nn.Sequential(
+            nn.Linear(vit_dim, vit_dim // 2),
+            nn.GELU(),
+            nn.Linear(vit_dim // 2, 1),
+        )
 
         # local branch: project query, compute similarity with patch tokens
-        self.local_query_proj = nn.Linear(vit_dim, vit_dim)
-        self.local_patch_proj = nn.Linear(vit_dim, vit_dim)
-        self.temperature = nn.Parameter(torch.ones([]) * 0.07)
+        # self.local_query_proj = nn.Linear(vit_dim, vit_dim)
+        # self.local_patch_proj = nn.Linear(vit_dim, vit_dim)
+        # self.temperature = nn.Parameter(torch.ones([]) * 0.07)
+        self.local_decoder = nn.Sequential(
+            nn.Linear(vit_dim * 2, vit_dim // 2),
+            nn.LayerNorm(vit_dim // 2),
+            nn.GELU(),
+            nn.Linear(vit_dim // 2, 1),
+        )
 
         # self.local_concat_proj = nn.Linear(vit_dim * 2, 1)
 
@@ -226,21 +232,33 @@ class AnomalyExpertLayer(nn.Module):
         # global_logits_per_query = self.global_head(query_tokens).squeeze(-1)
         # global_logit = global_logits_per_query.max(dim=1).values
 
-        query_for_local = F.normalize(
-            self.local_query_proj(query_tokens), dim=-1
-        )  # [B, num_queries, D]
-        patch_for_local = F.normalize(
-            self.local_patch_proj(patch_tokens), dim=-1
-        )  # [B, N, D]
-        local_similarity = torch.matmul(
-            query_for_local, patch_for_local.transpose(1, 2)
-        )  # [B, num_queries, N]
+        # query_for_local = F.normalize(
+        #     self.local_query_proj(query_tokens), dim=-1
+        # )  # [B, num_queries, D]
+        # patch_for_local = F.normalize(
+        #     self.local_patch_proj(patch_tokens), dim=-1
+        # )  # [B, N, D]
+        # local_similarity = torch.matmul(
+        #     query_for_local, patch_for_local.transpose(1, 2)
+        # )  # [B, num_queries, N]
         # print(local_logits.min().item(), local_logits.max().item())
         # print(local_similarity.min().item(), local_similarity.max().item())
-        local_logits = local_similarity / torch.clamp(self.temperature, min=1e-4)
+        # local_logits = local_similarity / torch.clamp(self.temperature, min=1e-4)
         # local_logits = local_logits.max(dim=1).values  # [B, N]
-        local_logits = local_logits.logsumexp(dim=1)
-        local_scores = torch.sigmoid(local_logits)
+        # local_logits = local_logits.logsumexp(dim=1)
+        # local_scores = torch.sigmoid(local_logits)
+
+        concat_query_patch = torch.cat(
+            [
+                patch_tokens[:, None, :, :].expand(-1, query_tokens.shape[1], -1, -1),
+                query_tokens[:, :, None, :].expand(-1, -1, patch_tokens.shape[1], -1),
+            ],
+            dim=-1,
+        )  # [B, num_queries, N, 2*D]
+        local_logits = self.local_decoder(concat_query_patch).squeeze(-1)  # [B, num_queries, N]
+        # local_logits = local_logits.logsumexp(dim=1)  # [B, N]
+        local_scores = torch.sigmoid(local_logits)  # [B, num_queries, N]
+        local_scores = local_scores.mean(dim=1)  # [B, N]
 
         # local_scores = (local_similarity + 1) / 2  # scale cosine similarity to [0, 1]
         # local_scores = local_scores.max(dim=1).values  # [B, N]
@@ -255,8 +273,15 @@ class AnomalyExpertLayer(nn.Module):
         # local_logits = local_logits.max(dim=-1).values  # [B, N]
         # local_scores = torch.sigmoid(local_logits)
         # global_score = local_scores.max(dim=1).values  # [B]
-        global_score = local_scores.topk(k=5, dim=1).values.mean(dim=1)  # [B]
-        return global_score, local_scores, query_for_local
+        # global_score = local_scores.topk(k=5, dim=1).values.mean(dim=1)  # [B]
+        
+        global_logits = self.global_head(query_tokens).squeeze(-1)  # [B, num_queries]
+        global_scores = torch.sigmoid(global_logits)  # [B, num_queries]
+        global_score = global_scores.mean(dim=1)  # [B]
+        # global_logits = global_logits.logsumexp(dim=1)  # [B]
+        # global_logits = global_logits.mean(dim=1)  # [B]
+        # global_score = torch.sigmoid(global_logits)
+        return global_score, local_scores, query_tokens
 
 
 class DecoupledAnomalyExpert(nn.Module):
@@ -295,7 +320,9 @@ class DecoupledAnomalyExpert(nn.Module):
 
     def forward(self, pixel_values: torch.Tensor):
         # pixel_values: [B, C, H, W], already normalized to [0, 1]
-        patch_tokens_list, patch_hw = self.patch_extractor[0](pixel_values, output_layers=self.output_layers)
+        patch_tokens_list, patch_hw = self.patch_extractor[0](
+            pixel_values, output_layers=self.output_layers
+        )
         global_scores_list = []
         local_pixel_map_scores_list = []
         query_for_local_list = []
@@ -313,6 +340,8 @@ class DecoupledAnomalyExpert(nn.Module):
             local_pixel_map_scores_list.append(local_pixel_map_scores)
             query_for_local_list.append(query_for_local)
         global_score = torch.stack(global_scores_list, dim=0).mean(dim=0)
-        local_pixel_map_scores = torch.stack(local_pixel_map_scores_list, dim=0).mean(dim=0)
+        local_pixel_map_scores = torch.stack(local_pixel_map_scores_list, dim=0).mean(
+            dim=0
+        )
         query_for_local = torch.stack(query_for_local_list, dim=0)
         return global_score, local_pixel_map_scores, query_for_local

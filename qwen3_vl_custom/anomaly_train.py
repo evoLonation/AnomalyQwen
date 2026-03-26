@@ -96,7 +96,7 @@ class AnomalyExpertTrainer:
         self.model.to(device)
         dataset = get_dataset_by_name(config.dataset)
         # self.dset.filter_categories(parse_categories(categories))
-        dataset.filter_categories(["bottle"])
+        dataset.filter_categories(["bottle", "cable"])
         self.dataset = MixedDataset(
             dataset,
             Transform.create(
@@ -126,7 +126,7 @@ class AnomalyExpertTrainer:
         labels = batch.labels.to(self.device).float()
         masks = batch.masks.to(self.device)
 
-        global_score, local_pixel_map, query_for_local = self.model(images)
+        global_score, local_pixel_map, query_tokens = self.model(images)
 
         global_loss = F.binary_cross_entropy(global_score, labels)
 
@@ -145,8 +145,9 @@ class AnomalyExpertTrainer:
         # local_loss = focal
         # local_loss = dice
 
+        query_tokens = F.normalize(query_tokens, dim=-1)
         sim_matrix = torch.matmul(
-            query_for_local, query_for_local.transpose(2, 3)
+            query_tokens, query_tokens.transpose(2, 3)
         )  # [B, num_queries, num_queries]
         # 创建对角线为 0，其余为 1 的 Mask，排除自身与自身的相似度
         num_queries = sim_matrix.size(2)
@@ -280,9 +281,9 @@ def build_eval_dataset(
     dataset: DetectionDataset, image_size: int, categories: str = ""
 ) -> tuple[DetectionDataset, list[str]]:
     dataset.set_resize(image_size)
-    selected_categories = parse_categories(categories)
+    # selected_categories = parse_categories(categories)
     # dataset.filter_categories(selected_categories)
-    dataset.filter_categories(["bottle"])
+    dataset.filter_categories(["bottle", "cable"])
     return dataset, dataset.get_categories()
 
 
