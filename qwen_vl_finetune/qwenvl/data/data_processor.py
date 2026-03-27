@@ -248,6 +248,8 @@ class LazySupervisedDataset(Dataset):
         super(LazySupervisedDataset, self).__init__()
 
         dataset = data_args.dataset_use.split(",")
+        if getattr(data_args, "simple_dataset_use", ""):
+            dataset.extend(data_args.simple_dataset_use.split(","))
         dataset_list = data_list(dataset)
         rank0_print(f"Loading datasets: {dataset_list}")
         self.video_max_total_pixels = getattr(
@@ -286,8 +288,10 @@ class LazySupervisedDataset(Dataset):
                 if isinstance(ann, list):
                     for sub_ann in ann:
                         sub_ann["data_path"] = data["data_path"]
+                        sub_ann["sample_type"] = data.get("sample_type", "complex")
                 else:
                     ann["data_path"] = data["data_path"]
+                    ann["sample_type"] = data.get("sample_type", "complex")
             list_data_dict += annotations
 
         rank0_print(f"Total training samples: {len(list_data_dict)}")
@@ -398,6 +402,17 @@ class LazySupervisedDataset(Dataset):
             grid_thw = data_dict.get("image_grid_thw")
             if not isinstance(grid_thw, Sequence):
                 grid_thw = [grid_thw]
+
+            if self.data_args.enable_vision_dropout:
+                if sources[0]["sample_type"] == "simple":
+                    dropout_value = float(self.data_args.simple_dropout)
+                else:
+                    dropout_value = float(self.data_args.complex_dropout)
+
+                num_images = int(torch.cat(grid_thw, dim=0).shape[0])
+                data_dict["vision_dropout"] = torch.full(
+                    (num_images,), dropout_value, dtype=torch.float32
+                )
         else:
             grid_thw = None
 
@@ -491,6 +506,12 @@ class LazySupervisedDataset(Dataset):
                             dim=0,
                         ),
                     }
+                )
+
+            if self.data_args.enable_vision_dropout and any("vision_dropout" in d for d in data_list):
+                new_data_dict["vision_dropout"] = torch.cat(
+                    [d["vision_dropout"] for d in data_list if "vision_dropout" in d],
+                    dim=0,
                 )
 
             if any("pixel_values_videos" in d for d in data_list):
@@ -598,6 +619,11 @@ class DataCollatorForSupervisedDataset(object):
         batch["pixel_values_videos"] = concat_videos
         batch["video_grid_thw"] = video_grid_thw
         batch["position_ids"] = position_ids
+        if any("vision_dropout" in instance for instance in instances):
+            batch["vision_dropout"] = torch.cat(
+                [instance["vision_dropout"] for instance in instances if "vision_dropout" in instance],
+                dim=0,
+            )
         return batch
 
 
@@ -671,6 +697,11 @@ class FlattenedDataCollatorForSupervisedDataset(DataCollatorForSupervisedDataset
         batch["image_grid_thw"] = grid_thw
         batch["pixel_values_videos"] = concat_videos
         batch["video_grid_thw"] = video_grid_thw
+        if any("vision_dropout" in instance for instance in instances):
+            batch["vision_dropout"] = torch.cat(
+                [instance["vision_dropout"] for instance in instances if "vision_dropout" in instance],
+                dim=0,
+            )
 
         return batch
 

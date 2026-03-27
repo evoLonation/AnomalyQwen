@@ -1168,6 +1168,9 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
             The temporal, height and width of feature shape of each image in LLM.
         video_grid_thw (`torch.LongTensor` of shape `(num_videos, 3)`, *optional*):
             The temporal, height and width of feature shape of each video in LLM.
+        vision_dropout (`torch.FloatTensor` of shape `(num_images,)`, *optional*):
+            Per-image dropout ratio for visual tokens. Each value should be in `[0, 1]`.
+            A higher value drops more visual tokens before scattering image features into text embeddings.
         """
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
@@ -1182,6 +1185,7 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
             image_embeds, deepstack_image_embeds, pre_merged_embeds = self.get_image_features(
                 pixel_values, image_grid_thw, return_pre_merge=self.config.use_anomaly_expert
             )
+            image_embeds = list(image_embeds)
             # Token-level dropout: sample per-token keep masks per image and apply the same masks to deepstack features.
             if vision_dropout is not None:
                 vision_dropout = vision_dropout.to(image_embeds[0].device, torch.float32).clamp_(0.0, 1.0)

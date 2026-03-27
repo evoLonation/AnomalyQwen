@@ -9,10 +9,16 @@ class ModelArguments:
     tune_mm_llm: bool = field(default=False)
     tune_mm_mlp: bool = field(default=False)
     tune_mm_vision: bool = field(default=False)
+    train_stage: str = field(default="stage1")
+    stage1_checkpoint: Optional[str] = field(default=None)
 
 @dataclass
 class DataArguments:
     dataset_use: str = field(default="")
+    simple_dataset_use: str = field(default="")
+    enable_vision_dropout: bool = field(default=False)
+    complex_dropout: float = field(default=0.0)
+    simple_dropout: float = field(default=0.5)
     data_flatten: bool = field(default=False)
     data_packing: bool = field(default=False)
     base_interval: int = field(default=2)

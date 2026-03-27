@@ -22,11 +22,8 @@ import torch
 import transformers
 import sys
 from pathlib import Path
+from typing import Any
 
-project_root = Path(__file__).parent.parent.parent
-sys.path.append(str(project_root))
-
-from qwen_vl_finetune.qwenvl.train.trainer import replace_qwen2_vl_attention_class
 from qwen_vl_finetune.qwenvl.data.data_processor import make_supervised_data_module
 from qwen_vl_finetune.qwenvl.train.argument import (
     ModelArguments,
@@ -34,13 +31,11 @@ from qwen_vl_finetune.qwenvl.train.argument import (
     TrainingArguments,
 )
 
-from transformers import (
-    Qwen2VLForConditionalGeneration,
-    Qwen2_5_VLForConditionalGeneration,
-    Qwen3VLForConditionalGeneration,
-    Qwen3VLMoeForConditionalGeneration
-)
-from transformers import AutoProcessor, Trainer
+from transformers import AutoTokenizer, Trainer
+from qwen3_vl_custom.configuration_qwen3_vl import Qwen3VLConfig
+from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
+from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor
+from qwen_vl_finetune.qwenvl.train.trainer import qwen3vl_forward, return_mask
 
 local_rank = None
 
@@ -48,6 +43,13 @@ local_rank = None
 def rank0_print(*args):
     if local_rank == 0:
         print(*args)
+
+
+def replace_qwen3_vl_custom_attention_class():
+    import qwen3_vl_custom.modeling_qwen3_vl as custom_qwen3_vl
+
+    custom_qwen3_vl.Qwen3VLTextAttention.forward = qwen3vl_forward
+    custom_qwen3_vl.create_causal_mask = return_mask
 
 
 def safe_save_model_for_hf_trainer(trainer: transformers.Trainer, output_dir: str):
@@ -58,89 +60,106 @@ def safe_save_model_for_hf_trainer(trainer: transformers.Trainer, output_dir: st
         trainer.save_model(output_dir)
         return
 
-    state_dict = trainer.model.state_dict()
+    state_dict = trainer.model.state_dict() if trainer.model is not None else {}
     if trainer.args.should_save:
         cpu_state_dict = {key: value.cpu() for key, value in state_dict.items()}
         del state_dict
         trainer._save(output_dir, state_dict=cpu_state_dict)  # noqa
 
 
-def set_model(model_args, model):
-    if model_args.tune_mm_vision:
-        for n, p in model.visual.named_parameters():
-            p.requires_grad = True
-    else:
-        for n, p in model.visual.named_parameters():
-            p.requires_grad = False
+def _freeze_all(model):
+    for param in model.parameters():
+        param.requires_grad = False
 
-    if model_args.tune_mm_mlp:
-        for n, p in model.visual.merger.named_parameters():
-            p.requires_grad = True
-    else:
-        for n, p in model.visual.merger.named_parameters():
-            p.requires_grad = False
 
-    if model_args.tune_mm_llm:
-        for n, p in model.language_model.named_parameters():
-            p.requires_grad = True
-        model.lm_head.requires_grad = True
-    else:
-        for n, p in model.language_model.named_parameters():
-            p.requires_grad = False
-        model.lm_head.requires_grad = False
+def _set_trainable(module, flag=True):
+    for param in module.parameters():
+        param.requires_grad = flag
+
+
+def _apply_lora(model: Any, training_args) -> Any:
+    from peft import LoraConfig, TaskType, get_peft_model
+
+    lora_config = LoraConfig(
+        r=training_args.lora_r,
+        lora_alpha=training_args.lora_alpha,
+        lora_dropout=training_args.lora_dropout,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        bias="none",
+        task_type=TaskType.CAUSAL_LM,
+    )
+    return get_peft_model(model, lora_config)
+
+
+def _configure_trainable_params(model: Any, model_args, training_args) -> Any:
+    stage = model_args.train_stage
+    _freeze_all(model)
+
+    if stage == "stage1":
+        _set_trainable(model.model.anomaly_mlp, True)
+        return model
+
+    if stage == "stage2":
+        model = _apply_lora(model, training_args)
+        _set_trainable(model.model.visual.merger, True)
+        _set_trainable(model.model.anomaly_expert, True)
+        _set_trainable(model.model.anomaly_mlp, True)
+        return model
+
+    raise ValueError("train_stage must be stage1 or stage2")
+
+
+def _print_trainable_parameters(model):
+    total = 0
+    trainable = 0
+    names = []
+    for name, param in model.named_parameters():
+        count = param.numel()
+        total += count
+        if param.requires_grad:
+            trainable += count
+            if len(names) < 40:
+                names.append(name)
+
+    rank0_print(f"trainable params: {trainable} / {total} ({trainable / max(total, 1):.6f})")
+    rank0_print("trainable parameter names (first 40):")
+    for name in names:
+        rank0_print(f"  - {name}")
 
 
 def train(attn_implementation="flash_attention_2"):
     global local_rank
 
-    parser = transformers.HfArgumentParser(
-        (ModelArguments, DataArguments, TrainingArguments)
-    )
+    parser = transformers.HfArgumentParser([ModelArguments, DataArguments, TrainingArguments])  # type: ignore[arg-type]
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
 
     local_rank = training_args.local_rank
     os.makedirs(training_args.output_dir, exist_ok=True)
 
-    # if "qwen3" in model_args.model_name_or_path.lower() and "a" in Path(model_args.model_name_or_path.rstrip("/")).name.lower():
-    #     model = Qwen3VLMoeForConditionalGeneration.from_pretrained(
-    #         model_args.model_name_or_path,
-    #         cache_dir=training_args.cache_dir,
-    #         attn_implementation=attn_implementation,
-    #         dtype=(torch.bfloat16 if training_args.bf16 else None),
-    #     )
-    #     data_args.model_type = "qwen3vl"
-    # elif "qwen3" in model_args.model_name_or_path.lower():
+    train_stage = model_args.train_stage
+    model_load_path = (
+        model_args.stage1_checkpoint
+        if train_stage == "stage2" and model_args.stage1_checkpoint
+        else model_args.model_name_or_path
+    )
+
+    config = Qwen3VLConfig.from_pretrained(model_load_path)
     model = Qwen3VLForConditionalGeneration.from_pretrained(
-        model_args.model_name_or_path,
+        model_load_path,
+        config=config,
         cache_dir=training_args.cache_dir,
         attn_implementation=attn_implementation,
         dtype=(torch.bfloat16 if training_args.bf16 else None),
     )
     data_args.model_type = "qwen3vl"
-    # elif "qwen2.5" in model_args.model_name_or_path.lower():
-    #     model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-    #         model_args.model_name_or_path,
-    #         cache_dir=training_args.cache_dir,
-    #         attn_implementation=attn_implementation,
-    #         dtype=(torch.bfloat16 if training_args.bf16 else None),
-    #     )
-    #     data_args.model_type = "qwen2.5vl"
-    # else:
-    #     model = Qwen2VLForConditionalGeneration.from_pretrained(
-    #         model_args.model_name_or_path,
-    #         cache_dir=training_args.cache_dir,
-    #         attn_implementation=attn_implementation,
-    #         dtype=(torch.bfloat16 if training_args.bf16 else None),
-    #     )
-    #     data_args.model_type = "qwen2vl"
 
-    print(f'the initlized model is {model_args.model_name_or_path} the class is {model.__class__.__name__}')
-    processor = AutoProcessor.from_pretrained(
-        model_args.model_name_or_path,
+    print(f'the initialized model is {model_load_path} the class is {model.__class__.__name__}')
+    processor = Qwen3VLProcessor.from_pretrained(
+        model_load_path,
     )
 
     if data_args.data_flatten or data_args.data_packing:
-        replace_qwen2_vl_attention_class()
+        replace_qwen3_vl_custom_attention_class()
     model.config.use_cache = False
 
     if training_args.gradient_checkpointing:
@@ -153,36 +172,17 @@ def train(attn_implementation="flash_attention_2"):
 
             model.get_input_embeddings().register_forward_hook(make_inputs_require_grad)
 
-    tokenizer = transformers.AutoTokenizer.from_pretrained(
-        model_args.model_name_or_path,
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_load_path,
         cache_dir=training_args.cache_dir,
         model_max_length=training_args.model_max_length,
         padding_side="right",
         use_fast=False,
     )
 
-    if training_args.lora_enable:
-        from peft import LoraConfig, get_peft_model, TaskType
-        print("LoRA enabled")
-
-        for p in model.parameters():
-            p.requires_grad = False
-
-        lora_config = LoraConfig(
-            r=training_args.lora_r or 64,
-            lora_alpha=training_args.lora_alpha or 128,
-            lora_dropout=training_args.lora_dropout or 0.05,
-            target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],  # Qwen 的 attention 线性层
-            bias="none",
-            task_type=TaskType.CAUSAL_LM,
-        )
-        model = get_peft_model(model, lora_config)
-    else:
-        set_model(model_args, model)
-
-        if torch.distributed.get_rank() == 0:
-            model.visual.print_trainable_parameters()
-            model.model.print_trainable_parameters()
+    model = _configure_trainable_params(model, model_args, training_args)
+    if local_rank == 0:
+        _print_trainable_parameters(model)
     
     data_module = make_supervised_data_module(processor, data_args=data_args)
     trainer = Trainer(
