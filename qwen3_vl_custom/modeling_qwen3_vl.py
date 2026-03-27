@@ -1160,6 +1160,7 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
         image_grid_thw: Optional[torch.LongTensor] = None,
         video_grid_thw: Optional[torch.LongTensor] = None,
         cache_position: Optional[torch.LongTensor] = None,
+        vision_dropout: Optional[torch.FloatTensor] = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> Union[tuple, Qwen3VLModelOutputWithPast]:
         r"""
@@ -1181,6 +1182,27 @@ class Qwen3VLModel(Qwen3VLPreTrainedModel):
             image_embeds, deepstack_image_embeds, pre_merged_embeds = self.get_image_features(
                 pixel_values, image_grid_thw, return_pre_merge=self.config.use_anomaly_expert
             )
+            # Token-level dropout: sample per-token keep masks per image and apply the same masks to deepstack features.
+            if vision_dropout is not None:
+                vision_dropout = vision_dropout.to(image_embeds[0].device, torch.float32).clamp_(0.0, 1.0)
+
+                for i, per_image_tokens in enumerate(image_embeds):
+                    keep_mask = (
+                        torch.rand(per_image_tokens.shape[0], 1, device=per_image_tokens.device) > vision_dropout[i]
+                    ).to(per_image_tokens.dtype)
+                    image_embeds[i] = per_image_tokens * keep_mask
+
+                split_sizes = [x.shape[0] for x in image_embeds]
+                for i, layer_embed in enumerate(deepstack_image_embeds):
+                    keep_masks = []
+                    for j, split_size in enumerate(split_sizes):
+                        keep_mask = (
+                            torch.rand(split_size, 1, device=layer_embed.device) > vision_dropout[j]
+                        ).to(layer_embed.dtype)
+                        keep_masks.append(keep_mask)
+                    keep_masks = torch.cat(keep_masks, dim=0)
+                    deepstack_image_embeds[i] = layer_embed * keep_masks
+
             image_embeds = torch.cat(image_embeds, dim=0).to(inputs_embeds.device, inputs_embeds.dtype)
             image_mask, _ = self.get_placeholder_mask(
                 input_ids, inputs_embeds=inputs_embeds, image_features=image_embeds
