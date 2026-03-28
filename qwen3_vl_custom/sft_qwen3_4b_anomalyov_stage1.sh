@@ -29,7 +29,7 @@ output_dir=${OUTPUT_DIR:-"./output/${run_name}"}
 args="
     --deepspeed ${deepspeed} \
     --model_name_or_path ${llm} \
-    --train_stage stage1 \
+    --tune_anomaly_mlp True \
     --dataset_use ${datasets} \
     --simple_dataset_use ${simple_datasets} \
     --enable_vision_dropout True \

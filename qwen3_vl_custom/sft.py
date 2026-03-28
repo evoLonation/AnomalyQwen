@@ -20,8 +20,6 @@ import logging
 import pathlib
 import torch
 import transformers
-import sys
-from pathlib import Path
 from typing import Any
 
 from qwen_vl_finetune.qwenvl.data.data_processor import make_supervised_data_module
@@ -92,21 +90,30 @@ def _apply_lora(model: Any, training_args) -> Any:
 
 
 def _configure_trainable_params(model: Any, model_args, training_args) -> Any:
-    stage = model_args.train_stage
     _freeze_all(model)
 
-    if stage == "stage1":
-        _set_trainable(model.model.anomaly_mlp, True)
-        return model
+    if model_args.tune_mm_vision:
+        _set_trainable(model.model.visual, True)
 
-    if stage == "stage2":
-        model = _apply_lora(model, training_args)
+    if model_args.tune_mm_mlp:
         _set_trainable(model.model.visual.merger, True)
-        _set_trainable(model.model.anomaly_expert, True)
-        _set_trainable(model.model.anomaly_mlp, True)
-        return model
 
-    raise ValueError("train_stage must be stage1 or stage2")
+    if model_args.tune_anomaly_expert:
+        _set_trainable(model.model.anomaly_expert, True)
+        _set_trainable(model.model.anomaly_experts, True)
+
+    if model_args.tune_anomaly_mlp:
+        _set_trainable(model.model.anomaly_mlp, True)
+        _set_trainable(model.model.anomaly_mlps, True)
+
+    if model_args.tune_mm_llm:
+        if training_args.lora_enable:
+            model = _apply_lora(model, training_args)
+        else:
+            _set_trainable(model.model.language_model, True)
+            model.lm_head.requires_grad = True
+
+    return model
 
 
 def _print_trainable_parameters(model):
@@ -136,12 +143,7 @@ def train(attn_implementation="flash_attention_2"):
     local_rank = training_args.local_rank
     os.makedirs(training_args.output_dir, exist_ok=True)
 
-    train_stage = model_args.train_stage
-    model_load_path = (
-        model_args.stage1_checkpoint
-        if train_stage == "stage2" and model_args.stage1_checkpoint
-        else model_args.model_name_or_path
-    )
+    model_load_path = model_args.model_name_or_path
 
     config = Qwen3VLConfig.from_pretrained(model_load_path)
     model = Qwen3VLForConditionalGeneration.from_pretrained(

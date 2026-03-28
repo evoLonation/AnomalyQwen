@@ -7,8 +7,7 @@ MASTER_ADDR=${MASTER_ADDR:-"127.0.0.1"}
 MASTER_PORT=${MASTER_PORT:-$(shuf -i 20001-29999 -n 1)}
 
 deepspeed=./qwen_vl_finetune/scripts/zero3.json
-llm=${LLM_PATH:-"output/qwen3_vl_anomaly"}
-stage1_ckpt=${STAGE1_CHECKPOINT:-"./output/qwen3vl-4b-anomalyov-stage1"}
+llm=${LLM_PATH:-"./output/qwen3vl-4b-anomalyov-stage1"}
 lr=${LR:-1e-5}
 batch_size=${BATCH_SIZE:-8}
 grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
@@ -35,8 +34,11 @@ output_dir=${OUTPUT_DIR:-"./output/${run_name}"}
 args="
     --deepspeed ${deepspeed} \
     --model_name_or_path ${llm} \
-    --train_stage stage2 \
-    --stage1_checkpoint ${stage1_ckpt} \
+    --tune_mm_llm True \
+    --tune_mm_mlp True \
+    --tune_anomaly_expert True \
+    --tune_anomaly_mlp True \
+    --lora_enable True \
     --dataset_use ${datasets} \
     --simple_dataset_use ${simple_datasets} \
     --enable_vision_dropout True \

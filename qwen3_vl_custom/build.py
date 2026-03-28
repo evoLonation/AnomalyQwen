@@ -315,7 +315,10 @@ def generate_one(
 
 
 if __name__ == "__main__":
-    build_model()
+    build_model(
+        anomaly_task_dir="/root/zhaozy/AnomalyEvaluator/results/qwen3_vl_expert/realiad4",
+        anomaly_epoch=1,
+    )
     built = load_built_model("./output/qwen3_vl_anomaly")
     print(
         generate_one(

@@ -9,8 +9,9 @@ class ModelArguments:
     tune_mm_llm: bool = field(default=False)
     tune_mm_mlp: bool = field(default=False)
     tune_mm_vision: bool = field(default=False)
+    tune_anomaly_expert: bool = field(default=False)
+    tune_anomaly_mlp: bool = field(default=False)
     train_stage: str = field(default="stage1")
-    stage1_checkpoint: Optional[str] = field(default=None)
 
 @dataclass
 class DataArguments:
