@@ -96,7 +96,7 @@ class AnomalyExpertTrainer:
         self.model.to(device)
         dataset = get_dataset_by_name(config.dataset)
         # self.dset.filter_categories(parse_categories(categories))
-        dataset.filter_categories(["bottle", "cable"])
+        # dataset.filter_categories(["bottle"])
         self.dataset = MixedDataset(
             dataset,
             Transform.create(
@@ -130,18 +130,19 @@ class AnomalyExpertTrainer:
 
         global_loss = F.binary_cross_entropy(global_score, labels)
 
-        local_targets = masks.bool()
-        local_binary_probs = torch.stack(
-            [1.0 - local_pixel_map, local_pixel_map], dim=-1
-        ).view(-1, 2)
-        local_targets_flat = local_targets.view(-1)
+        # local_targets = masks.bool()
+        # local_binary_probs = torch.stack(
+        #     [1.0 - local_pixel_map, local_pixel_map], dim=-1
+        # ).view(-1, 2)
+        # local_targets_flat = local_targets.view(-1)
 
-        focal = focal_loss(local_binary_probs, local_targets_flat)
-        dice = binary_dice_loss(local_pixel_map, local_targets) + binary_dice_loss(
-            1.0 - local_pixel_map, ~local_targets
-        )
+        # focal = focal_loss(local_binary_probs, local_targets_flat)
+        # dice = binary_dice_loss(local_pixel_map, local_targets) + binary_dice_loss(
+        #     1.0 - local_pixel_map, ~local_targets
+        # )
         # dice = binary_dice_loss(local_pixel_map, local_targets)
-        local_loss = focal + dice
+        # local_loss = focal + dice
+        local_loss = F.binary_cross_entropy(local_pixel_map, masks.float())
         # local_loss = focal
         # local_loss = dice
 
@@ -171,22 +172,15 @@ class AnomalyExpertTrainer:
             "loss": total_loss,
             "global_loss": global_loss,
             "local_loss": local_loss,
-            "focal_loss": focal,
-            "dice_loss": dice,
+            # "focal_loss": focal,
+            # "dice_loss": dice,
             "diversity_loss": diversity_loss,
         }
 
     def train_one_epoch(self, epoch: int):
         self.model.train()
 
-        running = {
-            "loss": 0.0,
-            "global_loss": 0.0,
-            "local_loss": 0.0,
-            "focal_loss": 0.0,
-            "dice_loss": 0.0,
-            "diversity_loss": 0.0,
-        }
+        running = {}
 
         train_loader = self.build_train_dataloader(epoch)
 
@@ -195,27 +189,19 @@ class AnomalyExpertTrainer:
             loss_dict = self._compute_loss(batch)
             loss_dict["loss"].backward()
             self.optimizer.step()
+            
+            for k in loss_dict:
+                if k not in running:
+                    running[k] = 0.0
+                running[k] += float(loss_dict[k].detach().item())
 
-            running["loss"] += float(loss_dict["loss"].detach().item())
-            running["global_loss"] += float(loss_dict["global_loss"].detach().item())
-            running["local_loss"] += float(loss_dict["local_loss"].detach().item())
-            running["focal_loss"] += float(loss_dict["focal_loss"].detach().item())
-            running["dice_loss"] += float(loss_dict["dice_loss"].detach().item())
-            running["diversity_loss"] += float(
-                loss_dict["diversity_loss"].detach().item()
-            )
         num_steps = len(train_loader)
         for k in running:
             running[k] /= num_steps
 
         print(
-            f"[epoch {epoch}] "
-            f"loss={running['loss']:.6f} "
-            f"global={running['global_loss']:.6f} "
-            f"local={running['local_loss']:.6f} "
-            f"focal={running['focal_loss']:.6f} "
-            f"dice={running['dice_loss']:.6f} "
-            f"diversity={running['diversity_loss']:.6f}"
+            f"[epoch {epoch}] ",
+            *[f"{k}={v:.6f}" for k, v in running.items()]
         )
         append_metrics_jsonl(
             self.config.save_dir,
@@ -283,7 +269,7 @@ def build_eval_dataset(
     dataset.set_resize(image_size)
     # selected_categories = parse_categories(categories)
     # dataset.filter_categories(selected_categories)
-    dataset.filter_categories(["bottle", "cable"])
+    # dataset.filter_categories(["bottle"])
     return dataset, dataset.get_categories()
 
 

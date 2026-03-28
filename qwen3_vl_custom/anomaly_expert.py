@@ -155,7 +155,7 @@ class QwenVisualPatchExtractor(nn.Module):
     @torch.no_grad()
     def forward(self, images: torch.Tensor, output_layers: list[int] | None = None):
         image_list = [img.detach().cpu() for img in images]
-        image_inputs = self.image_processor(images=image_list, return_tensors="pt")
+        image_inputs = self.image_processor(images=image_list, return_tensors="pt", do_rescale=False)
 
         pixel_values = image_inputs["pixel_values"].to(
             self.device, dtype=self.visual.dtype
