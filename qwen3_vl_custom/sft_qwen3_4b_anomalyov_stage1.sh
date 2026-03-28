@@ -9,8 +9,8 @@ MASTER_PORT=${MASTER_PORT:-$(shuf -i 20001-29999 -n 1)}
 deepspeed=./qwen_vl_finetune/scripts/zero3.json
 llm=${LLM_PATH:-"output/qwen3_vl_anomaly"}
 lr=${LR:-1e-4}
-batch_size=${BATCH_SIZE:-2}
-grad_accum_steps=${GRAD_ACCUM_STEPS:-8}
+batch_size=${BATCH_SIZE:-8}
+grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
 
 entry_module=qwen3_vl_custom.sft
 
@@ -55,7 +55,7 @@ args="
     --lr_scheduler_type cosine \
     --logging_steps 10 \
     --model_max_length 8192 \
-    --gradient_checkpointing True \
+    --gradient_checkpointing False \
     --dataloader_num_workers 4 \
     --run_name ${run_name} \
     --report_to none"

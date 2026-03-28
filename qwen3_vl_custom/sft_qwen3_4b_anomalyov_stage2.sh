@@ -10,8 +10,8 @@ deepspeed=./qwen_vl_finetune/scripts/zero3.json
 llm=${LLM_PATH:-"output/qwen3_vl_anomaly"}
 stage1_ckpt=${STAGE1_CHECKPOINT:-"./output/qwen3vl-4b-anomalyov-stage1"}
 lr=${LR:-1e-5}
-batch_size=${BATCH_SIZE:-2}
-grad_accum_steps=${GRAD_ACCUM_STEPS:-8}
+batch_size=${BATCH_SIZE:-8}
+grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
 
 # LoRA hyper-parameters for LLM in stage2.
 lora_r=${LORA_R:-64}
@@ -62,7 +62,7 @@ args="
     --lr_scheduler_type cosine \
     --logging_steps 10 \
     --model_max_length 8192 \
-    --gradient_checkpointing True \
+    --gradient_checkpointing False \
     --dataloader_num_workers 4 \
     --lora_r ${lora_r} \
     --lora_alpha ${lora_alpha} \
