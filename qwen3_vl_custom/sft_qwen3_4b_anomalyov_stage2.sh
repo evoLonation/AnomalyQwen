@@ -8,7 +8,7 @@ MASTER_PORT=${MASTER_PORT:-$(shuf -i 20001-29999 -n 1)}
 
 deepspeed=./qwen_vl_finetune/scripts/zero3.json
 llm=${LLM_PATH:-"./output/qwen3vl-4b-anomalyov-stage1"}
-lr=${LR:-1e-5}
+lr=${LR:-7e-6}
 batch_size=${BATCH_SIZE:-8}
 grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
 
@@ -59,8 +59,8 @@ args="
     --save_total_limit 2 \
     --learning_rate ${lr} \
     --weight_decay 0 \
-    --warmup_ratio 0.03 \
-    --max_grad_norm 1 \
+    --warmup_ratio 0.08 \
+    --max_grad_norm 0.5 \
     --lr_scheduler_type cosine \
     --logging_steps 10 \
     --model_max_length 8192 \
