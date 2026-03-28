@@ -124,6 +124,7 @@ class Qwen3VLProcessor(ProcessorMixin):
         images: ImageInput = None,
         text: Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]] = None,
         videos: VideoInput = None,
+        enable_anomaly_expert: bool = True,
         num_anomaly_tokens = 8,
         **kwargs: Unpack[Qwen3VLProcessorKwargs],
     ) -> BatchFeature:
@@ -202,10 +203,11 @@ class Qwen3VLProcessor(ProcessorMixin):
                     index += 1
                 text[i] = text[i].replace("<|placeholder|>", self.image_token)
 
-        for i in range(len(text)):
-            while self.anomaly_token in text[i]:
-                text[i] = text[i].replace(self.anomaly_token, "<|placeholder|>" * num_anomaly_tokens, 1)
-            text[i] = text[i].replace("<|placeholder|>", self.anomaly_token)
+        if enable_anomaly_expert:
+            for i in range(len(text)):
+                while self.anomaly_token in text[i]:
+                    text[i] = text[i].replace(self.anomaly_token, "<|placeholder|>" * num_anomaly_tokens, 1)
+                text[i] = text[i].replace("<|placeholder|>", self.anomaly_token)
 
         if video_grid_thw is not None:
             merge_length = self.video_processor.merge_size**2

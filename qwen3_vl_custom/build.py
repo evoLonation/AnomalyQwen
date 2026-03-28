@@ -9,42 +9,23 @@ from transformers.models.auto.tokenization_auto import AutoTokenizer
 from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
 from qwen3_vl_custom.configuration_qwen3_vl import Qwen3VLConfig
 from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor
+from qwen3_vl_custom.anomaly_expert import load_expert_layer_map
 
 
-def _resolve_qformer_ckpt(qformer_path: str) -> Path:
-    path = Path(qformer_path)
-    if path.is_file():
-        return path
-    if not path.exists():
-        raise FileNotFoundError(f"qformer_path does not exist: {path}")
-
-    candidates = sorted(path.glob("*.pt"))
-    if not candidates:
-        raise FileNotFoundError(f"no .pt checkpoints found under: {path}")
-    return candidates[-1]
+def _read_total_state(task_dir: Path) -> dict:
+    total_state_file = task_dir / "total_state.json"
+    if not total_state_file.exists():
+        raise FileNotFoundError(f"total_state.json not found under: {task_dir}")
+    return json.loads(total_state_file.read_text(encoding="utf-8"))
 
 
-def _extract_qformer_state_dict(raw_ckpt: dict) -> dict:
-    state_dict = raw_ckpt.get("model", raw_ckpt)
-
-    qformer_state = {}
-    for key, value in state_dict.items():
-        if key.startswith("qformer."):
-            qformer_state[key[len("qformer.") :]] = value
-        elif key.startswith("anomaly_expert."):
-            qformer_state[key[len("anomaly_expert.") :]] = value
-
-    if not qformer_state:
-        # direct QFormerEncoder state dict fallback
-        qformer_state = {
-            k: v
-            for k, v in state_dict.items()
-            if k == "query_tokens" or k.startswith("layers.")
-        }
-
-    if not qformer_state:
-        raise ValueError("cannot find qformer weights in checkpoint")
-    return qformer_state
+def _resolve_epoch(total_state: dict, epoch: int) -> int:
+    if epoch >= 0:
+        return epoch
+    trained_epoch = int(total_state.get("trained_epoch", -1))
+    if trained_epoch < 0:
+        raise ValueError("invalid trained_epoch in total_state")
+    return trained_epoch
 
 
 def _set_trainable_scope(model: Qwen3VLForConditionalGeneration, scope: str):
@@ -60,6 +41,15 @@ def _set_trainable_scope(model: Qwen3VLForConditionalGeneration, scope: str):
         if hasattr(model.model, "anomaly_expert"):
             for p in model.model.anomaly_expert.parameters():
                 p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlp"):
+            for p in model.model.anomaly_mlp.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_experts"):
+            for p in model.model.anomaly_experts.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlps"):
+            for p in model.model.anomaly_mlps.parameters():
+                p.requires_grad = True
         return
 
     if scope == "vision_anomaly":
@@ -68,6 +58,15 @@ def _set_trainable_scope(model: Qwen3VLForConditionalGeneration, scope: str):
         if hasattr(model.model, "anomaly_expert"):
             for p in model.model.anomaly_expert.parameters():
                 p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlp"):
+            for p in model.model.anomaly_mlp.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_experts"):
+            for p in model.model.anomaly_experts.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlps"):
+            for p in model.model.anomaly_mlps.parameters():
+                p.requires_grad = True
         return
 
     if scope == "llm_anomaly":
@@ -75,6 +74,15 @@ def _set_trainable_scope(model: Qwen3VLForConditionalGeneration, scope: str):
             p.requires_grad = True
         if hasattr(model.model, "anomaly_expert"):
             for p in model.model.anomaly_expert.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlp"):
+            for p in model.model.anomaly_mlp.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_experts"):
+            for p in model.model.anomaly_experts.parameters():
+                p.requires_grad = True
+        if hasattr(model.model, "anomaly_mlps"):
+            for p in model.model.anomaly_mlps.parameters():
                 p.requires_grad = True
         return
 
@@ -98,7 +106,8 @@ def _collect_trainable_stats(model: Qwen3VLForConditionalGeneration) -> dict:
 
 def build_model(
     base_model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
-    qformer_path: str = "./output/anomaly_expert",
+    anomaly_task_dir: str = "/root/zhaozy/AnomalyEvaluator/results/qwen3_vl_expert/all",
+    anomaly_epoch: int = -1,
     output_dir: str = "./output/qwen3_vl_anomaly",
     chat_template_path: str = "qwen3_vl_custom/chat_template.jinja",
     anomaly_num_tokens: int = 8,
@@ -108,9 +117,18 @@ def build_model(
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
 
+    task_dir = Path(anomaly_task_dir)
+    total_state = _read_total_state(task_dir)
+    task_cfg = total_state.get("config", {})
+    resolved_epoch = _resolve_epoch(total_state, anomaly_epoch)
+
     config = Qwen3VLConfig.from_pretrained(base_model_path)
     config.use_anomaly_expert = True
-    config.anomaly_num_tokens = int(anomaly_num_tokens)
+    config.anomaly_num_tokens = int(task_cfg.get("num_queries", anomaly_num_tokens))
+    config.anomaly_qformer_depth = int(task_cfg.get("qformer_depth", 3))
+    config.anomaly_dropout = float(task_cfg.get("dropout", 0.05))
+    config.anomaly_expert_task_dir = task_dir.as_posix()
+    config.anomaly_expert_epoch = resolved_epoch
 
     dtype_map = {
         "float16": torch.float16,
@@ -146,16 +164,32 @@ def build_model(
     config.text_config.vocab_size = target_vocab_size
     config.anomaly_token_id = tokenizer.convert_tokens_to_ids(anomaly_token)
 
-    ckpt_file = _resolve_qformer_ckpt(qformer_path)
-    raw_ckpt = torch.load(ckpt_file, map_location="cpu")
-    qformer_state = _extract_qformer_state_dict(raw_ckpt)
+    qformer_layer_map = load_expert_layer_map(task_dir.as_posix(), epoch=resolved_epoch)
+    expected_layers = list(config.vision_config.deepstack_visual_indexes)
+    last_layer = config.vision_config.depth - 1
+    if last_layer not in expected_layers:
+        expected_layers.append(last_layer)
 
-    if not hasattr(model.model, "anomaly_expert"):
-        raise RuntimeError(
-            "model has no anomaly_expert, please check config.use_anomaly_expert"
+    if sorted(qformer_layer_map.keys()) != sorted(expected_layers):
+        raise ValueError(
+            "anomaly layer mismatch:"
+            f" expected={sorted(expected_layers)} loaded={sorted(qformer_layer_map.keys())}"
         )
 
-    load_result = model.model.anomaly_expert.load_state_dict(qformer_state)
+    if not hasattr(model.model, "anomaly_expert") or not hasattr(model.model, "anomaly_experts"):
+        raise RuntimeError("model has no anomaly expert modules, please check anomaly model wiring")
+
+    load_results = {}
+    for layer_id, qformer in qformer_layer_map.items():
+        if layer_id == last_layer:
+            result = model.model.anomaly_expert.load_state_dict(qformer.state_dict(), strict=True)
+        else:
+            result = model.model.anomaly_experts[str(layer_id)].load_state_dict(qformer.state_dict(), strict=True)
+        load_results[str(layer_id)] = {
+            "missing_keys": list(result.missing_keys),
+            "unexpected_keys": list(result.unexpected_keys),
+        }
+
     _set_trainable_scope(model, trainable_scope)
     stats = _collect_trainable_stats(model)
 
@@ -168,16 +202,20 @@ def build_model(
 
     build_info = {
         "base_model_path": base_model_path,
-        "qformer_ckpt": str(ckpt_file),
+        "anomaly_task_dir": task_dir.as_posix(),
+        "anomaly_epoch": resolved_epoch,
         "model_vocab_size_before_resize": int(model_vocab_size),
         "tokenizer_vocab_size": int(tokenizer_vocab_size),
         "model_vocab_size_after_resize": int(config.text_config.vocab_size),
         "anomaly_token": anomaly_token,
         "anomaly_token_id": int(config.anomaly_token_id),
         "anomaly_num_tokens": int(config.anomaly_num_tokens),
+        "anomaly_qformer_depth": int(config.anomaly_qformer_depth),
+        "anomaly_dropout": float(config.anomaly_dropout),
+        "anomaly_layers_expected": expected_layers,
+        "anomaly_layers_loaded": sorted(qformer_layer_map.keys()),
         "trainable_scope": trainable_scope,
-        "qformer_missing_keys": list(load_result.missing_keys),
-        "qformer_unexpected_keys": list(load_result.unexpected_keys),
+        "expert_load_results": load_results,
         **stats,
     }
     (output / "anomaly_build_info.json").write_text(
@@ -252,7 +290,13 @@ def generate_one(
         messages, tokenize=False, add_generation_prompt=True, enable_anomaly_expert=True
     )
     print(text)
-    inputs = processor(text=[text], images=[image], return_tensors="pt")
+    inputs = processor(
+        text=[text],
+        images=[image],
+        return_tensors="pt",
+        enable_anomaly_expert=True,
+        num_anomaly_tokens=model.config.anomaly_num_tokens,
+    )
     inputs = {k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()}
 
     with torch.no_grad():
@@ -271,6 +315,7 @@ def generate_one(
 
 
 if __name__ == "__main__":
+    build_model()
     built = load_built_model("./output/qwen3_vl_anomaly")
     print(
         generate_one(

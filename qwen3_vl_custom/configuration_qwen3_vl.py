@@ -268,6 +268,10 @@ class Qwen3VLConfig(PretrainedConfig):
         use_anomaly_expert=False,
         anomaly_token_id=None,
         anomaly_num_tokens=8,
+        anomaly_expert_task_dir=None,
+        anomaly_expert_epoch=-1,
+        anomaly_qformer_depth=3,
+        anomaly_dropout=0.05,
         **kwargs,
     ):
         if isinstance(vision_config, dict):
@@ -287,6 +291,10 @@ class Qwen3VLConfig(PretrainedConfig):
         self.use_anomaly_expert = use_anomaly_expert
         self.anomaly_token_id = anomaly_token_id
         self.anomaly_num_tokens = anomaly_num_tokens
+        self.anomaly_expert_task_dir = anomaly_expert_task_dir
+        self.anomaly_expert_epoch = anomaly_expert_epoch
+        self.anomaly_qformer_depth = anomaly_qformer_depth
+        self.anomaly_dropout = anomaly_dropout
         super().__init__(**kwargs, tie_word_embeddings=tie_word_embeddings)
 
 
