@@ -8,20 +8,9 @@ from typing import Any, Callable, cast
 import torch
 from PIL import Image
 
-from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
-from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor
-
-from data.cached_impl import (
-    BTech,
-    MPDD,
-    MVTecAD,
-    MVTecLOCO,
-    RealIAD,
-    RealIADDevidedByAngle,
-    VisA,
-    _3CAD,
-)
-from data.detection_dataset import DetectionDataset
+from transformers import Qwen3VLForConditionalGeneration, Qwen3VLProcessor
+from qwen3_vl_custom.modeling_qwen3_vl import Qwen3VLForConditionalGeneration as CustomQwen3VLForConditionalGeneration
+from qwen3_vl_custom.processing_qwen3_vl import Qwen3VLProcessor as CustomQwen3VLProcessor
 
 
 class JsonlAppendCache:
@@ -84,15 +73,24 @@ def yes_no_from_text(text: str) -> bool | None:
     return None
 
 
-def load_model_and_processor(model_path: str, bf16: bool):
+def load_model_and_processor(model_path: str, bf16: bool, anomaly: bool = False):
     dtype = torch.bfloat16 if bf16 else torch.float16
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     print(f"Loading model from: {model_path}")
-    model = Qwen3VLForConditionalGeneration.from_pretrained(
-        str(model_path), torch_dtype=dtype, attn_implementation="flash_attention_2"
-    )
-    processor = Qwen3VLProcessor.from_pretrained(str(model_path))
+    if anomaly:
+        model = CustomQwen3VLForConditionalGeneration.from_pretrained(
+            str(model_path), torch_dtype=dtype, attn_implementation="flash_attention_2"
+        )
+        processor = CustomQwen3VLProcessor.from_pretrained(
+            str(model_path),
+            num_anomaly_tokens=int(model.config.anomaly_num_tokens),
+        )
+    else:
+        model = Qwen3VLForConditionalGeneration.from_pretrained(
+            str(model_path), torch_dtype=dtype, attn_implementation="flash_attention_2"
+        )
+        processor = Qwen3VLProcessor.from_pretrained(str(model_path))
     model.to(cast(Any, device))
     model.eval()
     return model, processor, device

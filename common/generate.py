@@ -11,6 +11,7 @@ def generate_one(
     user_text: str,
     max_new_tokens: int,
     device: str,
+    anomaly: bool = False,
 ) -> str:
     image = Image.open(image_path).convert("RGB")
 
@@ -27,7 +28,12 @@ def generate_one(
     text = processor.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     )
-    inputs = processor(text=[text], images=[image], return_tensors="pt")
+    inputs = processor(
+        text=[text],
+        images=[image],
+        return_tensors="pt",
+        **({"enable_anomaly_expert": True} if anomaly else {}),
+    )
     inputs = {k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()}
 
     with torch.no_grad():
@@ -52,6 +58,7 @@ def generate_multi_turn(
     questions: list[str],
     max_new_tokens: int,
     device: str,
+    anomaly: bool = False,
 ) -> list[dict[str, str]]:
     image = Image.open(image_path).convert("RGB")
     messages: list[dict[str, Any]] = []
@@ -72,7 +79,12 @@ def generate_multi_turn(
         text = processor.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )
-        inputs = processor(text=[text], images=[image], return_tensors="pt")
+        inputs = processor(
+            text=[text],
+            images=[image],
+            return_tensors="pt",
+            **({"enable_anomaly_expert": True} if anomaly else {}),
+        )
         inputs = {
             k: v.to(device) if torch.is_tensor(v) else v for k, v in inputs.items()
         }

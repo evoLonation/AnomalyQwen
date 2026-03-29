@@ -194,6 +194,7 @@ def visualize_bbox(
     if len(batch_images) > 0:
         aggregate_images(batch_images, cols=4).save(output_dir / f"{batch_id}.png")
 
+
 def namer(model: str, dataset: str, suffix: str) -> str:
     name = f"localization_{model}_{dataset}"
     if suffix:
@@ -215,6 +216,7 @@ def main(
     limit: int = 0,  # 0 means all samples
     iou_threshold: float = 0.5,
     bf16: bool = False,
+    anomaly: bool = False,
     visualize: bool = False,
     suffix: str = "",
 ):
@@ -231,7 +233,9 @@ def main(
         base_dataset.filter_categories(selected_categories)
 
     bbox_dataset = BBoxDataset(base_dataset)
-    model, processor, device = load_model_and_processor(model_path, bf16)
+    model, processor, device = load_model_and_processor(
+        model_path, bf16, anomaly=anomaly
+    )
 
     metrics = MetricsCalculator(iou_threshold)
 
@@ -261,6 +265,7 @@ def main(
                                 qq,
                                 max_new_tokens,
                                 device,
+                                anomaly=anomaly,
                             ),
                         }
                     ]

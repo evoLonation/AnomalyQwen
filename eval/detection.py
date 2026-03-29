@@ -119,6 +119,7 @@ def main(
     max_new_tokens: int = 64,
     limit: int = 0,  # 0 means all samples
     bf16: bool = False,
+    anomaly: bool = False,
 ):
     result_dir = ensure_result_dir(name)
     cache = JsonlAppendCache(result_dir / "cache.jsonl")
@@ -131,7 +132,7 @@ def main(
     if selected_categories is not None:
         base_dataset.filter_categories(selected_categories)
 
-    model, processor, device = load_model_and_processor(model_path, bf16)
+    model, processor, device = load_model_and_processor(model_path, bf16, anomaly=anomaly)
 
     metrics = MetricsCalculator()
     global_seen = 0
@@ -152,7 +153,13 @@ def main(
                         {
                             "input": qq,
                             "output": generate_one(
-                                model, processor, ip, qq, max_new_tokens, device
+                                model,
+                                processor,
+                                ip,
+                                qq,
+                                max_new_tokens,
+                                device,
+                                anomaly=anomaly,
                             ),
                         }
                     ]

@@ -114,13 +114,14 @@ def main(
     max_new_tokens: int = 128,
     limit: int = 0,  # 0 means all samples
     bf16: bool = False,
+    anomaly: bool = False,
     bertscore_model_type: str = "",
     bertscore_batch_size: int = 64,
 ):
     result_dir = ensure_result_dir(name)
     cache = JsonlAppendCache(result_dir / "cache.jsonl")
 
-    model, processor, device = load_model_and_processor(model_path, bf16)
+    model, processor, device = load_model_and_processor(model_path, bf16, anomaly=anomaly)
 
     with open(bench_json, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -141,7 +142,13 @@ def main(
         cache_record = cache.get_or_run_record(
             infer_fn=lambda ip=image_path, qs=questions_str: {
                 "conversation": generate_multi_turn(
-                    model, processor, ip, qs, max_new_tokens, device
+                    model,
+                    processor,
+                    ip,
+                    qs,
+                    max_new_tokens,
+                    device,
+                    anomaly=anomaly,
                 )
             }
         )

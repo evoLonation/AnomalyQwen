@@ -80,7 +80,15 @@ class Qwen3VLProcessor(ProcessorMixin):
     video_processor_class = "AutoVideoProcessor"
     tokenizer_class = ("Qwen2Tokenizer", "Qwen2TokenizerFast")
 
-    def __init__(self, image_processor=None, tokenizer=None, video_processor=None, chat_template=None, **kwargs):
+    def __init__(
+        self,
+        image_processor=None,
+        tokenizer=None,
+        video_processor=None,
+        chat_template=None,
+        num_anomaly_tokens: int = -1,
+        **kwargs,
+    ):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
         self.image_token = "<|image_pad|>" if not hasattr(tokenizer, "image_token") else tokenizer.image_token
         self.video_token = "<|video_pad|>" if not hasattr(tokenizer, "video_token") else tokenizer.video_token
@@ -118,6 +126,7 @@ class Qwen3VLProcessor(ProcessorMixin):
             if getattr(tokenizer, "anomaly_token_id", None)
             else tokenizer.convert_tokens_to_ids(self.anomaly_token)
         )
+        self.num_anomaly_tokens = int(num_anomaly_tokens)
 
     def __call__(
         self,
@@ -125,7 +134,6 @@ class Qwen3VLProcessor(ProcessorMixin):
         text: Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]] = None,
         videos: VideoInput = None,
         enable_anomaly_expert: bool = True,
-        num_anomaly_tokens = 8,
         **kwargs: Unpack[Qwen3VLProcessorKwargs],
     ) -> BatchFeature:
         """
@@ -206,7 +214,7 @@ class Qwen3VLProcessor(ProcessorMixin):
         if enable_anomaly_expert:
             for i in range(len(text)):
                 while self.anomaly_token in text[i]:
-                    text[i] = text[i].replace(self.anomaly_token, "<|placeholder|>" * num_anomaly_tokens, 1)
+                    text[i] = text[i].replace(self.anomaly_token, "<|placeholder|>" * self.num_anomaly_tokens, 1)
                 text[i] = text[i].replace("<|placeholder|>", self.anomaly_token)
 
         if video_grid_thw is not None:
