@@ -22,25 +22,21 @@ class BBoxDataset(DetectionDataset):
     def __init__(
         self,
         base_dataset: DetectionDataset,
-        cache_dir: Path = Path("data_cache/bbox"),
         rebuild_cache: bool = False,
-        # min_area_px: int = 64,
-        min_area_px: int = 0,
-        min_area_ratio: float = 0.0005,
-        # min_area_ratio: float = 0,
-        morph_kernel_size: int = 20,
-        max_boxes_per_sample: int = 3,
+        morph_kernel_size: int = 40,
+        drop_threshold_area: float = 0.0001,
+        drop_threshold_num: int = 4,
     ):
         self._base_dataset = base_dataset
-        self._cache_path = cache_dir / f"{base_dataset.get_name()}_bbox.json"
+        self._cache_path = self.bbox_cache_dir / f"{base_dataset.get_name()}_bbox.json"
         self._rebuild_cache = rebuild_cache
-        self._min_area_px = min_area_px
-        self._min_area_ratio = min_area_ratio
         self._morph_kernel_size = morph_kernel_size
-        self._max_boxes_per_sample = max_boxes_per_sample
+        self._drop_threshold_area = drop_threshold_area
+        self._drop_threshold_num = drop_threshold_num
         self._bbox_cache: dict[str, list[list[list[float]]]] = {}
         self._load_or_build_cache()
 
+    bbox_cache_dir: Path = Path("data_cache/bbox")
     bbox_view_dir: Path = Path("result_analysis/bbox_view")
 
     def __getattribute__(self, name: str) -> Any:
@@ -96,7 +92,9 @@ class BBoxDataset(DetectionDataset):
             batch_images.append(image)
 
             if len(batch_images) == batch_size:
-                aggregate_images(batch_images, cols=4).save(output_dir / f"{batch_id}.png")
+                aggregate_images(batch_images, cols=4).save(
+                    output_dir / f"{batch_id}.png"
+                )
                 batch_id += 1
                 batch_images = []
 
@@ -134,6 +132,8 @@ class BBoxDataset(DetectionDataset):
         self._bbox_cache = categories
 
     def _extract_bboxes_from_mask(self, mask_path: str | None) -> list[list[float]]:
+        # 生成逻辑：首先直接从原始mask生成bbox，如果bbox数量过多（超过self._drop_threshold_num），则对mask进行形态学闭运算后再生成一次bbox
+        # 最终超过阈值个数的且面积过低的bbox会被丢弃
         if mask_path is None:
             return []
 
@@ -145,23 +145,29 @@ class BBoxDataset(DetectionDataset):
         if not binary.any():
             return []
 
-        if self._morph_kernel_size > 1:
+        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(
+            binary, connectivity=4
+        )
+
+        if num_labels - 1 > self._drop_threshold_num:
+            print(f"Mask {mask_path} has {num_labels - 1} connected components, applying morphological closing.")
             kernel = np.ones(
                 (self._morph_kernel_size, self._morph_kernel_size),
                 dtype=np.uint8,
             )
             binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
-            # binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
             if not binary.any():
-                return []
+                assert (
+                    False
+                ), f"After morphological operations, no foreground pixels remain in mask: {mask_path}"
+                # return []
 
-        num_labels, _, stats, _ = cv2.connectedComponentsWithStats(
-            binary,
-            connectivity=4,
-        )
+            num_labels, _, stats, _ = cv2.connectedComponentsWithStats(
+                binary, connectivity=4
+            )
+            print(f"After morphological closing, {num_labels - 1} connected components remain in mask: {mask_path}")
 
         h_img, w_img = binary.shape
-        min_area = max(self._min_area_px, int(h_img * w_img * self._min_area_ratio))
         bboxes: list[list[float]] = []
         boxes_with_area: list[tuple[int, list[float]]] = []
         for label in range(1, num_labels):
@@ -170,10 +176,7 @@ class BBoxDataset(DetectionDataset):
             w = int(stats[label, cv2.CC_STAT_WIDTH])
             h = int(stats[label, cv2.CC_STAT_HEIGHT])
             area = int(stats[label, cv2.CC_STAT_AREA])
-            if w <= 0 or h <= 0:
-                continue
-            if area < min_area:
-                continue
+            assert w > 0 and h > 0
             x1 = x / w_img
             y1 = y / h_img
             x2 = (x + w) / w_img
@@ -181,16 +184,21 @@ class BBoxDataset(DetectionDataset):
             boxes_with_area.append((area, [x1, y1, x2, y2]))
 
         boxes_with_area.sort(key=lambda x: x[0], reverse=True)
-        boxes_with_area = boxes_with_area[: self._max_boxes_per_sample]
-        for _, box in boxes_with_area:
+        area_threshold = self._drop_threshold_area * w_img * h_img
+        for i, (area, box) in enumerate(boxes_with_area):
+            if i >= self._drop_threshold_num or area < area_threshold:
+                break
             bboxes.append(box)
-
         return bboxes
 
+
 if __name__ == "__main__":
-    from data.cached_impl import VisA, MVTecAD
+    from data.cached_impl import VisA, MVTecAD, RealIAD
+
     # dataset = BBoxDataset(VisA(), rebuild_cache=True)
-    dataset = BBoxDataset(MVTecAD())
-    for category in dataset.get_categories():
-        print(f"Generating bbox views for category: {category}")
-        dataset.generate_bbox_views(category, only_with_bbox=True)
+    dataset = BBoxDataset(MVTecAD(), rebuild_cache=True)
+    # dataset = BBoxDataset(VisA(), rebuild_cache=True)
+    # dataset = BBoxDataset(RealIAD(), rebuild_cache=True)
+    # for category in dataset.get_categories():
+    #     print(f"Generating bbox views for category: {category}")
+    #     dataset.generate_bbox_views(category, only_with_bbox=True)
