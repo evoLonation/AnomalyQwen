@@ -92,6 +92,13 @@ def _apply_lora(model: Any, training_args) -> Any:
 def _configure_trainable_params(model: Any, model_args, training_args) -> Any:
     _freeze_all(model)
 
+    if model_args.tune_mm_llm:
+        if training_args.lora_enable:
+            model = _apply_lora(model, training_args)
+        else:
+            _set_trainable(model.model.language_model, True)
+            model.lm_head.requires_grad = True
+
     if model_args.tune_mm_vision:
         _set_trainable(model.model.visual, True)
 
@@ -105,13 +112,6 @@ def _configure_trainable_params(model: Any, model_args, training_args) -> Any:
     if model_args.tune_anomaly_mlp:
         _set_trainable(model.model.anomaly_mlp, True)
         _set_trainable(model.model.anomaly_mlps, True)
-
-    if model_args.tune_mm_llm:
-        if training_args.lora_enable:
-            model = _apply_lora(model, training_args)
-        else:
-            _set_trainable(model.model.language_model, True)
-            model.lm_head.requires_grad = True
 
     return model
 

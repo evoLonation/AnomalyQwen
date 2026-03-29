@@ -64,7 +64,7 @@ def safe_save_model_for_hf_trainer(trainer: transformers.Trainer, output_dir: st
         trainer._save(output_dir, state_dict=cpu_state_dict)  # noqa
 
 
-def set_model(model_args, model):
+def set_model(model_args, model, after_lora=False):
     if model_args.tune_mm_vision:
         for n, p in model.visual.named_parameters():
             p.requires_grad = True
@@ -78,6 +78,9 @@ def set_model(model_args, model):
     else:
         for n, p in model.visual.merger.named_parameters():
             p.requires_grad = False
+
+    if after_lora:
+        return
 
     if model_args.tune_mm_llm:
         for n, p in model.language_model.named_parameters():
@@ -176,6 +179,7 @@ def train(attn_implementation="flash_attention_2"):
             task_type=TaskType.CAUSAL_LM,
         )
         model = get_peft_model(model, lora_config)
+        set_model(model_args, model, after_lora=True)
     else:
         set_model(model_args, model)
 
