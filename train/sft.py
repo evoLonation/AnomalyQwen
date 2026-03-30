@@ -13,22 +13,14 @@ from transformers import (
     TrainingArguments,
 )
 
+from data.utils import get_dataset_by_name
 from qwen_vl_finetune.qwenvl import data as qwenvl_data_registry
 from qwen_vl_finetune.qwenvl.data.data_processor import make_supervised_data_module
+from train.split import filter_qa_items_by_group, save_group_split, split_detection_dataset
 
 
 def _parse_paths(value: str) -> list[Path]:
     return [Path(x.strip()) for x in value.split(",") if x.strip()]
-
-
-def _ensure_sample_key(item: dict) -> str:
-    key = str(item.get("sample_key", "")).strip()
-    if key:
-        return key
-    dataset = str(item["dataset"]).lower()
-    category = str(item["category"])
-    image = str(item["image"])
-    return f"{dataset}::{category}::{image}"
 
 
 def _load_and_deduplicate_items(annotation_paths: list[Path]) -> list[dict]:
@@ -37,43 +29,12 @@ def _load_and_deduplicate_items(annotation_paths: list[Path]) -> list[dict]:
         with path.open("r", encoding="utf-8") as f:
             items = json.load(f)
         for item in items:
-            key = _ensure_sample_key(item)
-            normalized = dict(item)
-            normalized["sample_key"] = key
-            key_to_item[key] = normalized
+            dataset_name = str(item["dataset"])
+            category = str(item["category"])
+            sample_idx = int(item["sample_idx"])
+            key = f"{dataset_name}::{category}::{sample_idx}"
+            key_to_item[key] = dict(item)
     return list(key_to_item.values())
-
-
-def _split_keys(
-    keys: list[str], sft_ratio: float, seed: int
-) -> tuple[set[str], set[str]]:
-    ordered = list(keys)
-    rng = random.Random(seed)
-    rng.shuffle(ordered)
-    split = int(len(ordered) * sft_ratio)
-    sft_keys = set(ordered[:split])
-    grpo_keys = set(ordered[split:])
-    return sft_keys, grpo_keys
-
-
-def _save_split_file(
-    split_file: Path,
-    seed: int,
-    sft_ratio: float,
-    annotation_paths: list[Path],
-    sft_keys: set[str],
-    grpo_keys: set[str],
-) -> None:
-    split_file.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "seed": seed,
-        "sft_ratio": sft_ratio,
-        "annotation_paths": [str(x) for x in annotation_paths],
-        "sft_keys": sorted(sft_keys),
-        "grpo_keys": sorted(grpo_keys),
-    }
-    with split_file.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def _build_model_with_lora(
@@ -132,8 +93,8 @@ def main(
     annotation_paths: str = "/root/zhaozy/AnomalyOV_data/jsons/localization_mvtecad.json,/root/zhaozy/AnomalyOV_data/jsons/localization_visa.json,/root/zhaozy/AnomalyOV_data/jsons/localization_realiad.json",
     data_root: str = "/root/zhaozy",
     output_dir: str = "output/sft_localization",
-    split_file: str = "output/sft_grpo_split.json",
-    sft_ratio: float = 0.3,
+    split_dir: str | None = None,
+    split_rate: float = 0.3,
     seed: int = 42,
     max_sft_samples: int = 0,
     learning_rate: float = 1e-5,
@@ -159,10 +120,35 @@ def main(
 ):
     ann_paths = _parse_paths(annotation_paths)
     items = _load_and_deduplicate_items(ann_paths)
-    keys = [str(item["sample_key"]) for item in items]
-    sft_keys, grpo_keys = _split_keys(keys, sft_ratio, seed)
 
-    sft_items = [item for item in items if item["sample_key"] in sft_keys]
+    if split_dir is None:
+        sft_items = items
+    else:
+        split_dir_path = Path(split_dir)
+        split_dir_path.mkdir(parents=True, exist_ok=True)
+        sft_items: list[dict] = []
+        dataset_aliases = sorted({str(item["dataset"]) for item in items})
+        for dataset_alias in dataset_aliases:
+            base_dataset = get_dataset_by_name(dataset_alias)
+            split_dataset_name = base_dataset.get_name()
+            split_path = split_dir_path / f"{split_dataset_name}.json"
+            if not split_path.exists():
+                split = split_detection_dataset(
+                    dataset=base_dataset,
+                    group_rates=[split_rate, 1.0 - split_rate],
+                    seed=seed,
+                )
+                save_group_split(split, split_path)
+            dataset_items = [item for item in items if str(item["dataset"]) == dataset_alias]
+            sft_items.extend(
+                filter_qa_items_by_group(
+                    items=dataset_items,
+                    split_json_dir=split_dir_path,
+                    dataset_name=split_dataset_name,
+                    group_id=0,
+                )
+            )
+
     if max_sft_samples > 0 and len(sft_items) > max_sft_samples:
         rng = random.Random(seed)
         sft_items = rng.sample(sft_items, max_sft_samples)
@@ -174,15 +160,6 @@ def main(
 
     with sft_data_path.open("w", encoding="utf-8") as f:
         json.dump(sft_items, f, ensure_ascii=False, indent=2)
-
-    _save_split_file(
-        Path(split_file),
-        seed=seed,
-        sft_ratio=sft_ratio,
-        annotation_paths=ann_paths,
-        sft_keys=sft_keys,
-        grpo_keys=grpo_keys,
-    )
 
     dataset_key = "runtime_localization_sft"
     qwenvl_data_registry.data_dict[dataset_key] = {
@@ -267,8 +244,8 @@ def main(
 
     meta = {
         "base_model_path": model_path,
-        "split_file": split_file,
-        "sft_ratio": sft_ratio,
+        "split_dir": split_dir,
+        "split_rate": split_rate,
         "seed": seed,
         "annotation_paths": [str(x) for x in ann_paths],
     }
@@ -276,7 +253,8 @@ def main(
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
     print(f"SFT samples: {len(sft_items)}")
-    print(f"Saved split file to: {split_file}")
+    if split_dir is not None:
+        print(f"Using split dir: {split_dir}")
 
 
 if __name__ == "__main__":

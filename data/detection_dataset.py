@@ -34,11 +34,14 @@ BatchT = TypeVar("BatchT", covariant=True)
 
 
 @dataclass
-class MetaSample:
+class MetaSample(Mixinable["MetaSample"]):
     image_path: str
     mask_path: str | None
     label: bool
     anomaly_type: str | None = None
+
+    def mixin(self, mixin_obj: Any) -> "MetaSample":
+        return super()._extend_instance(mixin_obj)
 
 
 @jaxtyped(typechecker=None)
@@ -97,7 +100,6 @@ class TensorSample:
             masks=masks,
             labels=labels,
         )
-
 
     @staticmethod
     def get_dataloader(

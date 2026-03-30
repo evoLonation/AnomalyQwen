@@ -241,7 +241,7 @@ def main(
 
     global_seen = 0
     for category in base_dataset.get_categories():
-        meta = bbox_dataset.get_bbox_meta(category)
+        meta = bbox_dataset.get_meta(category)
 
         for idx in tqdm(range(len(meta)), desc=f"Localization/{category}"):
             if limit > 0 and global_seen >= limit:

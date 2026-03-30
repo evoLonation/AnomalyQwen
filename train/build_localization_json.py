@@ -1,6 +1,7 @@
 import json
 import random
 from pathlib import Path
+from typing import Any, cast
 
 import typer
 
@@ -28,10 +29,6 @@ def _normalize_image_value(image_path: Path, data_root: Path) -> str:
         return image_path.relative_to(data_root).as_posix()
     except ValueError:
         return image_path.as_posix()
-
-
-def _sample_key(dataset_name: str, category: str, image_value: str) -> str:
-    return f"{dataset_name.lower()}::{category}::{image_value}"
 
 
 def _to_qwen_box(box: tuple[float, float, float, float]) -> list[int]:
@@ -68,7 +65,7 @@ def build_items(
 
     items: list[dict] = []
     for category in base_dataset.get_categories():
-        meta = bbox_dataset.get_bbox_meta(category)
+        meta = bbox_dataset.get_meta(category)
         total = len(meta)
         indices = list(range(total))
         if per_category_limit > 0 and total > per_category_limit:
@@ -78,9 +75,8 @@ def build_items(
             sample = meta[idx]
             image_path = Path(sample.image_path)
             image_value = _normalize_image_value(image_path, data_root)
-            sample_key = _sample_key(dataset_name, category, image_value)
             prompt = LOCALIZATION_PROMPTS[rng.randrange(len(LOCALIZATION_PROMPTS))]
-            answer = _format_qwen_answer(sample.bboxes)
+            answer = _format_qwen_answer(cast(Any, sample).bboxes)
 
             items.append(
                 {
@@ -89,7 +85,7 @@ def build_items(
                     "dataset": dataset_name,
                     "category": category,
                     "label": bool(sample.label),
-                    "sample_key": sample_key,
+                    "sample_idx": idx,
                     "conversations": [
                         {"from": "human", "value": f"<image>\n{prompt}"},
                         {"from": "gpt", "value": answer},
