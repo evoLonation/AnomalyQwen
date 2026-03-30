@@ -109,7 +109,21 @@ def extract_completion_text(completion: Any) -> str:
     return str(completion)
 
 
-def build_localization_reward(iou_threshold: float):
+def _f_beta(precision: float, recall: float, beta: float) -> float:
+    beta2 = beta * beta
+    denom = beta2 * precision + recall
+    if denom <= 0.0:
+        return 0.0
+    return (1.0 + beta2) * precision * recall / denom
+
+
+def build_localization_reward(
+    iou_threshold: float,
+    parse_fail_reward: float,
+    positive_empty_penalty: float,
+    negative_empty_reward: float,
+    negative_box_penalty: float,
+):
     def reward_fn(
         completions: list[Any],
         gt_boxes: list[list[list[float]]],
@@ -124,7 +138,7 @@ def build_localization_reward(iou_threshold: float):
             pred_boxes = parse_json_bboxes(text)
 
             if pred_boxes is None:
-                rewards.append(-1.0)
+                rewards.append(parse_fail_reward)
                 continue
 
             tp, fp, fn, best_iou = match_boxes_at_threshold(
@@ -134,6 +148,10 @@ def build_localization_reward(iou_threshold: float):
             )
 
             if sample_label and len(sample_gt_boxes) > 0:
+                if len(pred_boxes) == 0:
+                    rewards.append(positive_empty_penalty)
+                    continue
+
                 precision = tp / max(tp + fp, 1)
                 recall = tp / max(tp + fn, 1)
                 f1 = (
@@ -141,15 +159,16 @@ def build_localization_reward(iou_threshold: float):
                     if (precision + recall) > 0
                     else 0.0
                 )
+                f2 = _f_beta(precision, recall, beta=2.0)
                 count_gap = abs(len(pred_boxes) - len(sample_gt_boxes))
                 count_score = 1.0 - min(1.0, count_gap / max(len(sample_gt_boxes), 1))
-                reward = 0.5 * best_iou + 0.4 * f1 + 0.1 * count_score
+                reward = 0.25 * best_iou + 0.45 * f2 + 0.20 * f1 + 0.10 * count_score
                 rewards.append(float(reward))
             else:
                 if len(pred_boxes) == 0:
-                    rewards.append(1.0)
+                    rewards.append(negative_empty_reward)
                 else:
-                    rewards.append(max(-0.5, 0.2 - 0.15 * len(pred_boxes)))
+                    rewards.append(max(-0.6, 0.1 - negative_box_penalty * len(pred_boxes)))
 
         return rewards
 
@@ -335,20 +354,20 @@ app = typer.Typer(
 def main(
     base_model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
     sft_adapter_path: str = "output/sft_localization",
-    datasets: str = "mvtecad,visa,realiad",
+    datasets: str = "mvtecad",
     categories: str = "",
     data_root: str = "/root/zhaozy",
     split_file: str = "output/sft_grpo_split.json",
     output_dir: str = "output/grpo_localization",
     seed: int = 42,
     limit: int = 0,
-    iou_threshold: float = 0.5,
-    learning_rate: float = 2e-6,
-    num_train_epochs: float = 1.0,
+    iou_threshold: float = 0.3,
+    learning_rate: float = 4e-6,
+    num_train_epochs: float = 5.0,
     per_device_train_batch_size: int = 8,
     gradient_accumulation_steps: int = 2,
-    num_generations: int = 4,
-    max_completion_length: int = 128,
+    num_generations: int = 8,
+    max_completion_length: int = 96,
     logging_steps: int = 10,
     save_steps: int = 200,
     bf16: bool = True,
@@ -356,6 +375,10 @@ def main(
     lora_alpha: int = 128,
     lora_dropout: float = 0.05,
     tune_mm_mlp: bool = True,
+    parse_fail_reward: float = -1.0,
+    positive_empty_penalty: float = -0.25,
+    negative_empty_reward: float = 0.4,
+    negative_box_penalty: float = 0.12,
     attn_implementation: str = "flash_attention_2",
     report_to: str = "none",
     resume_from_checkpoint: bool = False,
@@ -405,7 +428,18 @@ def main(
         model=cast(Any, model),
         args=grpo_args,
         processing_class=processor,
-        reward_funcs=cast(Any, [build_localization_reward(iou_threshold)]),
+        reward_funcs=cast(
+            Any,
+            [
+                build_localization_reward(
+                    iou_threshold=iou_threshold,
+                    parse_fail_reward=parse_fail_reward,
+                    positive_empty_penalty=positive_empty_penalty,
+                    negative_empty_reward=negative_empty_reward,
+                    negative_box_penalty=negative_box_penalty,
+                )
+            ],
+        ),
         train_dataset=train_dataset,
     )
 
