@@ -12,11 +12,6 @@ lr=${LR:-7e-6}
 batch_size=${BATCH_SIZE:-8}
 grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
 
-# LoRA hyper-parameters for LLM in stage2.
-lora_r=${LORA_R:-64}
-lora_alpha=${LORA_ALPHA:-128}
-lora_dropout=${LORA_DROPOUT:-0.05}
-
 entry_module=qwen3_vl_custom.sft
 
 # Complex anomaly datasets.
@@ -66,9 +61,6 @@ args="
     --model_max_length 8192 \
     --gradient_checkpointing False \
     --dataloader_num_workers 4 \
-    --lora_r ${lora_r} \
-    --lora_alpha ${lora_alpha} \
-    --lora_dropout ${lora_dropout} \
     --run_name ${run_name} \
     --report_to none"
 

@@ -9,9 +9,8 @@ MASTER_PORT=${MASTER_PORT:-$(shuf -i 20001-29999 -n 1)}
 deepspeed=./scripts/zero3.json
 llm=${LLM_PATH:-"Qwen/Qwen3-VL-4B-Instruct"}
 lr=${LR:-1e-5}
-batch_size=${BATCH_SIZE:-2}
-grad_accum_steps=${GRAD_ACCUM_STEPS:-8}
-
+batch_size=${BATCH_SIZE:-8}
+grad_accum_steps=${GRAD_ACCUM_STEPS:-2}
 
 entry_file=qwenvl/train/train_qwen.py
 
@@ -29,6 +28,7 @@ args="
     --tune_mm_vision False \
     --tune_mm_mlp True \
     --tune_mm_llm True \
+    --lora_enable True \
     --bf16 \
     --output_dir ${output_dir} \
     --num_train_epochs 1 \
