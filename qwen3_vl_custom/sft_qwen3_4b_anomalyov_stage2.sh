@@ -28,8 +28,8 @@ output_dir=${OUTPUT_DIR:-"./output/${run_name}"}
 
 args="
     --deepspeed ${deepspeed} \
+    --is_anomaly True \
     --model_name_or_path ${llm} \
-    --tune_mm_llm True \
     --tune_mm_mlp True \
     --tune_anomaly_expert True \
     --tune_anomaly_mlp True \

@@ -246,10 +246,21 @@ def load_model_for_grpo(
     )
     if sft_adapter_path:
         model = PeftModel.from_pretrained(model, sft_adapter_path, is_trainable=True)
+        if tune_mm_mlp:
+            active_adapter = model.active_adapter
+            modules_to_save = (
+                getattr(model.peft_config[active_adapter], "modules_to_save", None) or []
+            )
+            if "visual.merger" not in modules_to_save:
+                raise ValueError(
+                    "tune_mm_mlp=True 需要 SFT adapter 的 peft_config.modules_to_save 包含 visual.merger，"
+                    "否则训练到的 visual.merger 参数不会被保存。"
+                )
+        else:
+            for name, param in model.named_parameters():
+                if "visual.merger" in name:
+                    param.requires_grad = False
     else:
-        for param in model.parameters():
-            param.requires_grad = False
-
         lora_config = LoraConfig(
             r=lora_r,
             lora_alpha=lora_alpha,
@@ -260,10 +271,7 @@ def load_model_for_grpo(
             modules_to_save=["visual.merger"] if tune_mm_mlp else None,
         )
         model = get_peft_model(model, lora_config)
-    if tune_mm_mlp:
-        for name, param in model.named_parameters():
-            if "visual.merger" in name:
-                param.requires_grad = True
+
     return model
 
 

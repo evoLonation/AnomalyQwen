@@ -28,6 +28,7 @@ output_dir=${OUTPUT_DIR:-"./output/${run_name}"}
 
 args="
     --deepspeed ${deepspeed} \
+    --is_anomaly True \
     --model_name_or_path ${llm} \
     --tune_anomaly_mlp True \
     --dataset_use ${datasets} \
