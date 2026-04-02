@@ -92,11 +92,21 @@ def _configure_trainable_params(model: Any, model_args, training_args) -> Any:
 
         if model_args.tune_anomaly_expert:
             modules_to_save.append("anomaly_expert")
-            modules_to_save.append("anomaly_experts")
+            modules_to_save.extend(
+                [
+                    "anomaly_experts." + str(idx)
+                    for idx in model.config.vision_config.deepstack_visual_indexes
+                ]
+            )
 
         if model_args.tune_anomaly_mlp:
             modules_to_save.append("anomaly_mlp")
-            modules_to_save.append("anomaly_mlps")
+            modules_to_save.extend(
+                [
+                    "anomaly_mlps." + str(idx)
+                    for idx in model.config.vision_config.deepstack_visual_indexes
+                ]
+            )
 
         lora_config = LoraConfig(
             r=training_args.lora_r,
@@ -203,6 +213,7 @@ def train(attn_implementation="flash_attention_2"):
         AnomalyQwen3VLProcessor if model_args.is_anomaly else Qwen3VLProcessor
     ).from_pretrained(
         model_load_path,
+        **({"num_anomaly_tokens": config.anomaly_num_tokens} if model_args.is_anomaly else {}),  # type: ignore
     )
 
     if data_args.data_flatten or data_args.data_packing:
@@ -249,7 +260,7 @@ def train(attn_implementation="flash_attention_2"):
     model.config.use_cache = True
 
     safe_save_model_for_hf_trainer(trainer=trainer, output_dir=training_args.output_dir)
-    
+
     processor.save_pretrained(training_args.output_dir)
 
 
