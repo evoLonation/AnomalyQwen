@@ -109,12 +109,12 @@ app = typer.Typer(help="Reasoning evaluator.", pretty_exceptions_enable=False)
 def main(
     name: str = "reasoning",
     model_path: str = "Qwen/Qwen3-VL-4B-Instruct",
+    anomaly: bool = False,
     bench_json: str = "/root/zhaozy/AnomalyOV_data/jsons/visa_dr.json",
     image_root: str = "/root/zhaozy/AnomalyOV_data/images",
     max_new_tokens: int = 128,
     limit: int = 0,  # 0 means all samples
     bf16: bool = False,
-    anomaly: bool = False,
     bertscore_model_type: str = "",
     bertscore_batch_size: int = 64,
 ):

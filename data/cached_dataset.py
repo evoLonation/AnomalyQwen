@@ -102,7 +102,7 @@ class DatasetByH5(Dataset[TensorSample]):
 
 class CachedDataset(MetaDataset):
     default_meta_save_dir = Path("data_cache/meta")
-    default_tensor_save_dir = Path("data_cache/tensor")
+    default_tensor_save_dir = Path("~/zhaozy/AnomalyEvauator/data_cache/tensor").expanduser()
 
     def __init__(
         self,

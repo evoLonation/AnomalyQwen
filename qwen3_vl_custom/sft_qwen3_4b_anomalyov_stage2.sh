@@ -31,7 +31,7 @@ args="
     --is_anomaly True \
     --model_name_or_path ${llm} \
     --tune_mm_mlp True \
-    --tune_anomaly_expert True \
+    --tune_anomaly_expert False \
     --tune_anomaly_mlp True \
     --lora_enable True \
     --dataset_use ${datasets} \

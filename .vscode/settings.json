@@ -1,5 +1,6 @@
 {
     "python.analysis.ignore": [
-        "**/*_qwen3_vl.py"
+        "**/*_qwen3_vl.py",
+        "**/*_qwen3_vl_comment.py"
     ]
 }

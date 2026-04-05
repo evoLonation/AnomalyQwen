@@ -81,7 +81,7 @@ class SingleBoxRewardSuite:
                         / 4.0
                     )
                     iou = float(iou_xyxy(pred_box, sample_gt_box))
-                    l1 = -float(l1)
+                    l1 = 1 - 3 * l1
                     ious.append(iou)
                     l1s.append(l1)
                 iou_reward = max(ious)
@@ -350,7 +350,7 @@ def main(
     sft_adapter_path: str = "output/sft_localization",
     datasets: str = "mvtecad,visa,realiad",
     categories: str = "",
-    output_dir: str = "output/grpo_single_box",
+    output_dir: str = "output/grpo_single_box2",
     seed: int = 42,
     limit: int = 0,
     learning_rate: float = 4e-6,
