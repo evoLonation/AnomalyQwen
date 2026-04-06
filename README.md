@@ -1,6 +1,6 @@
-# Qwen3-VL 异常检测、推理与定位项目
+# AnomalyQwen
 
-本项目基于 Qwen3-VL 官方仓库进行二次开发，面向工业质检、医疗影像等异常理解场景，围绕异常检测、异常推理与异常定位三个核心任务，对 `Qwen/Qwen3-VL-4B-Instruct` 进行了视觉专家融合、监督微调（SFT）和 GRPO 强化学习训练。
+AnomalyQwen 基于 Qwen3-VL 官方仓库进行二次开发，面向工业质检、医疗影像等异常理解场景，围绕异常检测、异常推理与异常定位三个核心任务，对 `Qwen/Qwen3-VL-4B-Instruct` 进行了视觉专家融合、监督微调（SFT）和 GRPO 强化学习训练。
 
 ## 1. 项目简介
 
@@ -51,8 +51,8 @@
 ### 2.2 安装依赖
 
 ```bash
-conda create -n qwen3vl-anomaly python=3.10 -y
-conda activate qwen3vl-anomaly
+conda create -n anomalyqwen python=3.10 -y
+conda activate anomalyqwen
 
 pip install --upgrade pip
 pip install -r requirements.txt
@@ -123,14 +123,14 @@ anomaly_task_dir="/root/zhaozy/AnomalyEvaluator/results/qwen3_vl_expert/all",
 - Stage 1 主要训练异常 MLP，并混合复杂异常数据与简单 QA 数据；
 - Stage 2 在 Stage 1 基础上继续训练，并结合 LoRA 对模型进行进一步适配。
 
-### 4.3 Stage 1 训练命令
+### 4.2 Stage 1 训练命令
 
 ```bash
 bash qwen3_vl_custom/sft_qwen3_4b_anomalyov_stage1.sh
 bash qwen3_vl_custom/sft_qwen3_4b_anomalyov_stage2.sh
 ```
 
-### 4.5 单阶段基线 SFT
+### 4.3 单阶段基线 SFT
 
 如果需要跑一个使用原始模型的基线版本，可直接使用：
 
@@ -140,22 +140,7 @@ bash qwen3_vl_custom/sft_qwen3_4b_anomalyov.sh
 
 ## 5. GRPO 强化学习
 
-### 5.1 训练思路
-
-GRPO 部分位于：
-
-- `train/grpo.py`
-- `data/bbox_dataset.py`
-
-其基本流程如下：
-
-1. 使用 `BBoxDataset` 从异常 mask / 标注中构造样本级坐标框缓存；
-2. 过滤出适合强化学习的单框样本；
-3. 构造定位任务 prompt，要求模型输出严格 JSON 格式框坐标；
-4. 基于合法性、IoU 和坐标 L1 误差设计奖励；
-5. 用 GRPO 继续优化模型定位能力。
-
-### 5.2 简单 QA 预热数据
+### 5.1 简单 QA 预热数据
 
 仓库中提供了简单 QA 数据构造脚本 `qwen3_vl_custom/build_simple_qa_json.py`，可以用于预热阶段的数据准备。
 
@@ -178,7 +163,7 @@ main(
 )
 ```
 
-### 5.3 GRPO 训练命令
+### 5.2 GRPO 训练命令
 
 ```bash
 python -m train.grpo main \
@@ -194,21 +179,7 @@ python -m train.grpo main \
   --bf16 True
 ```
 
-### 5.4 奖励设计
-
-当前 `train/grpo.py` 中主要包含三类奖励：
-
-- `reward_valid`：鼓励输出合法 JSON，惩罚多余框；
-- `reward_iou`：奖励预测框与 GT 框的 IoU；
-- `reward_l1`：奖励预测坐标与 GT 坐标的接近程度。
-
 ## 6. 项目评估
-
-评估代码位于 `eval/` 目录，分为三个任务：
-
-- 异常检测：`eval/detection.py`
-- 异常推理：`eval/reasoning.py`
-- 异常定位：`eval/localization.py`
 
 ### 6.1 异常检测
 
@@ -290,62 +261,10 @@ python -m eval.localization main \
 
 ### 7.1 专用异常 Demo
 
-本仓库新增了面向异常场景的专用 Gradio Demo：
-
-```text
-web_demo_anomaly.py
-```
-
 该 Demo 支持两个任务页签：
 
 - `异常推理`：单图问答，支持 `baseline` 与 `ours` 切换；
 - `异常定位`：输出 JSON 框并叠加可视化，支持 `baseline` 与 `ours` 切换。
-
-同时，Demo 会直接读取：
-
-```text
-assets/showcase/manifest.json
-```
-
-用于加载 README 中展示的预置案例。
-
-### 7.2 安装 Demo 依赖
-
-请先完成主项目依赖安装，再额外安装 Demo 所需依赖：
-
-```bash
-pip install -r requirements_web_demo.txt
-```
-
-`requirements_web_demo.txt` 只补充 Gradio 相关依赖，默认与主项目环境叠加使用。
-
-### 7.3 生成展示素材
-
-仓库内新增了展示样例挖掘与静态图生成脚本：
-
-```text
-showcase/build_assets.py
-```
-
-运行命令：
-
-```bash
-uv run python -m showcase.build_assets
-```
-
-该脚本会完成以下工作：
-
-1. 复用现有离线结果，为推理和定位任务筛选候选样本；
-2. 使用真实模型重新补跑 baseline 与 ours；
-3. 在 `assets/showcase/` 下导出：
-   - `manifest.json`
-   - `reasoning_case.json`
-   - `localization_case.json`
-   - `reasoning_case.png`
-   - `localization_case.png`
-   - `demo_preview.png`
-
-### 7.4 启动 Demo
 
 推荐命令：
 
@@ -361,80 +280,16 @@ uv run python web_demo_anomaly.py \
   --server-name 127.0.0.1
 ```
 
-说明：
-
-- `baseline` 默认使用 `Qwen/Qwen3-VL-4B-Instruct`。
-- 推理侧 `ours` 默认使用 `output/qwen3vl-4b-anomalyov-stage2`，其本质是 adapter，因此需要同时提供 `output/qwen3vl-4b-anomalyov-stage1` 作为 base model。
-- 定位侧 `ours` 默认使用 `output/grpo_single_box2`。该目录顶层没有最终 adapter 文件时，Demo 会自动解析其中最新的 `checkpoint-*` 目录。
-- 如果你的 `stage2` 或 `grpo_single_box2` 产物是其他路径，只需要替换对应命令行参数即可。
-
-### 7.5 部署实现说明
-
-为了支持本项目的魔改模型，新增实现包括：
-
-- `common/model_runtime.py`
-  - 统一处理完整模型目录、adapter 目录和 `checkpoint-*` 自动解析；
-  - 统一支持 baseline、异常专家模型和 PEFT adapter 的加载。
-- `web_demo_anomaly.py`
-  - 使用懒加载策略，在切换任务或模型时自动释放上一套模型；
-  - 对推理和定位任务分别提供中文交互界面。
-- `showcase/build_assets.py`
-  - 负责 README 展示图、预置案例和 manifest 的生成。
-
 ## 8. 效果展示
 
 ### 8.1 异常推理案例
-
-当前选中的展示样本来自：
-
-```text
-VisA/pipe_fryum/Data/Images/Anomaly/043.JPG
-```
-
-对比设置：
-
-- Baseline：`Qwen/Qwen3-VL-4B-Instruct`
-- Ours：`output/qwen3vl-4b-anomalyov-stage2` + `output/qwen3vl-4b-anomalyov-stage1`
-
-该样本上，模型在第 2 个问题上的 BERTScore F1 从 `0.8178` 提升到 `0.9109`，整体平均提升约为 `0.0754`。Baseline 会明显把样本误解为“不是 fryum 的矩形材料”，而 ours 能够稳定围绕真实异常进行解释。
 
 ![Anomaly Reasoning Case](assets/showcase/reasoning_case.png)
 
 ### 8.2 Demo 界面预览
 
-下图展示了专用异常 Demo 在 `异常推理` 页签下加载预置案例后的界面预览。预览图使用全英文界面文案，避免不同运行环境下的字体缺失问题，并直接展示完整的多轮问答过程：
-
 ![Demo Preview](assets/showcase/demo_preview.png)
 
 ### 8.3 异常定位案例
 
-当前选中的定位展示样本来自：
-
-```text
-/root/zhaozy/mvtec_anomaly_detection/bottle/test/contamination/007.png
-```
-
-对比设置：
-
-- Baseline：`Qwen/Qwen3-VL-4B-Instruct`
-- Ours：`output/grpo_single_box2`
-
-该样本使用的定位提示词为：
-
-```text
-Find every defect area and output JSON only as {'bboxes': [[x1,y1,x2,y2], ...]}.
-```
-
-在该样本上，baseline 给出了一个覆盖范围明显偏大的粗框，`best IoU` 为 `0.2841`；而 `grpo_single_box2` 能够更准确地收敛到污染区域，`best IoU` 提升到 `0.9686`。这个案例更适合直接展示 baseline 与 ours 在结构化异常定位上的差异。
-
 ![Anomaly Localization Case](assets/showcase/localization_case.png)
-
-## 9. 后续可补充内容
-
-当前 README 还可以继续补充：
-
-- `visa_dr` 的精确数据组织格式；
-- 视觉专家预训练的完整命令；
-- SFT 与 GRPO 的实验配置表；
-- 各任务 benchmark 的结果汇总表；
-- 更强的定位展示样本与在线 Demo。
