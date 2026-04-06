@@ -16,7 +16,7 @@ from transformers import (
 from data.utils import get_dataset_by_name
 from qwen_vl_finetune.qwenvl import data as qwenvl_data_registry
 from qwen_vl_finetune.qwenvl.data.data_processor import make_supervised_data_module
-from train.split import filter_qa_items_by_group, save_group_split, split_detection_dataset
+from .split import filter_qa_items_by_group, save_group_split, split_detection_dataset
 
 
 def _parse_paths(value: str) -> list[Path]:

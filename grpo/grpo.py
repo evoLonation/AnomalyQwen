@@ -16,7 +16,7 @@ from trl.trainer.grpo_trainer import GRPOTrainer
 from common.localization import iou_xyxy, parse_json_bboxes
 from data.bbox_dataset import BBoxDataset
 from data.utils import get_dataset_by_name, parse_categories
-from train.visualization import (
+from .visualization import (
     BoxVisualizationInfo,
     save_box_group_visualization,
 )
