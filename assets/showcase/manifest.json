@@ -1,0 +1,40 @@
+{
+  "reasoning": [
+    {
+      "id": "reasoning_case_1",
+      "title": "VisA pipe_fryum reasoning case",
+      "image_path": "/root/zhaozy/AnomalyOV_data/images/VisA/pipe_fryum/Data/Images/Anomaly/043.JPG",
+      "questions": [
+        "Is there any noticeable anomaly in the fryum?",
+        "Could you explain why the fryum is considered to have an anomaly?",
+        "What could have led to this anomaly in the fryum?",
+        "What steps can be taken to prevent such anomalies in the future?"
+      ],
+      "references": [
+        "Yes, there is an anomaly in the form of a noticeable breakage in the center of the fryum, with small cracks radiating outward.",
+        "The fryum is considered anomalous due to the central breakage and surrounding cracks, which disrupt its structural integrity and appearance.",
+        "The anomaly could have been caused by weak points in the fryum's formation or excessive handling pressure, as well as possible imperfections in material composition during production.",
+        "To prevent such anomalies, stricter quality control during production, optimizing packaging and transportation to minimize handling stress, and adjusting formulations to enhance flexibility can be implemented."
+      ],
+      "selected_question_index": 1,
+      "notes": "baseline turn=0.8178, ours turn=0.9109, avg gain=0.0754"
+    }
+  ],
+  "localization": [
+    {
+      "id": "localization_case_1",
+      "title": "MVTecAD bottle contamination localization case",
+      "image_path": "/root/zhaozy/mvtec_anomaly_detection/bottle/test/contamination/007.png",
+      "prompt": "Find every defect area and output JSON only as {'bboxes': [[x1,y1,x2,y2], ...]}.",
+      "gt_bboxes": [
+        [
+          0.5644444444444444,
+          0.31555555555555553,
+          0.8944444444444445,
+          1.0
+        ]
+      ],
+      "notes": "baseline best_iou=0.2841, ours best_iou=0.9686"
+    }
+  ]
+}

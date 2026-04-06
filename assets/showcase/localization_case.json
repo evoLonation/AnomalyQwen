@@ -1,0 +1,39 @@
+{
+  "image_path": "/root/zhaozy/mvtec_anomaly_detection/bottle/test/contamination/007.png",
+  "prompt": "Find every defect area and output JSON only as {'bboxes': [[x1,y1,x2,y2], ...]}.",
+  "gt_bboxes": [
+    [
+      0.5644444444444444,
+      0.31555555555555553,
+      0.8944444444444445,
+      1.0
+    ]
+  ],
+  "baseline_text": "{\n  \"bboxes\": [\n    [141, 154, 860, 870]\n  ]\n}",
+  "ours_text": "```json\n{\n  \"bboxes\": [\n    [\n      559,\n      312,\n      896,\n      996\n    ]\n  ]\n}\n```",
+  "baseline_boxes": [
+    [
+      0.141,
+      0.154,
+      0.86,
+      0.87
+    ]
+  ],
+  "ours_boxes": [
+    [
+      0.559,
+      0.312,
+      0.896,
+      0.996
+    ]
+  ],
+  "baseline_best_iou": 0.28409968946675807,
+  "ours_best_iou": 0.9685916570330879,
+  "baseline_tp": 0,
+  "baseline_fp": 1,
+  "baseline_fn": 1,
+  "ours_tp": 1,
+  "ours_fp": 0,
+  "ours_fn": 0,
+  "selection_reason": "selected from shortlist; prompt_idx=1, baseline_max_area=0.515, ours_max_area=0.231, best_iou gain=0.6845"
+}

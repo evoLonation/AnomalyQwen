@@ -402,7 +402,7 @@ VisA/pipe_fryum/Data/Images/Anomaly/043.JPG
 
 ### 8.2 Demo 界面预览
 
-下图展示了专用异常 Demo 在 `异常推理` 页签下加载预置案例后的界面预览：
+下图展示了专用异常 Demo 在 `异常推理` 页签下加载预置案例后的界面预览。预览图使用全英文界面文案，避免不同运行环境下的字体缺失问题，并直接展示完整的多轮问答过程：
 
 ![Demo Preview](assets/showcase/demo_preview.png)
 
@@ -411,7 +411,7 @@ VisA/pipe_fryum/Data/Images/Anomaly/043.JPG
 当前选中的定位展示样本来自：
 
 ```text
-/root/zhaozy/mvtec_anomaly_detection/metal_nut/test/flip/004.png
+/root/zhaozy/mvtec_anomaly_detection/bottle/test/contamination/007.png
 ```
 
 对比设置：
@@ -419,7 +419,13 @@ VisA/pipe_fryum/Data/Images/Anomaly/043.JPG
 - Baseline：`Qwen/Qwen3-VL-4B-Instruct`
 - Ours：`output/grpo_single_box2`
 
-在该样本上，baseline 输出空框，而 `grpo_single_box2` 至少能够给出异常候选区域，`best IoU` 从 `0.0000` 提升到 `0.0835`。这个案例主要用于展示 GRPO 模型已经具备结构化定位输出能力，后续还可以继续挑选更强样本或替换更优 checkpoint。
+该样本使用的定位提示词为：
+
+```text
+Find every defect area and output JSON only as {'bboxes': [[x1,y1,x2,y2], ...]}.
+```
+
+在该样本上，baseline 给出了一个覆盖范围明显偏大的粗框，`best IoU` 为 `0.2841`；而 `grpo_single_box2` 能够更准确地收敛到污染区域，`best IoU` 提升到 `0.9686`。这个案例更适合直接展示 baseline 与 ours 在结构化异常定位上的差异。
 
 ![Anomaly Localization Case](assets/showcase/localization_case.png)
 
